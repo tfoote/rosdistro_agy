@@ -1,0 +1,7 @@
+target/
+prebuilt/
+.git/
+*.swp
+*.swo
+*.log
+.DS_Store
