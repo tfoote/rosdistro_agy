@@ -57,3 +57,9 @@ This document records every non-obvious autonomous engineering decision made whi
 - **Alternatives Considered**: Aborting ingestion of an entire distribution if a single upstream package has a malformed `package.xml` (e.g. non-compliant email string).
 - **Rationale**: Preserves strict V3 cache contract enforcement while matching `rosdistro`/`rosindex` resilience to occasional upstream `package.xml` metadata typos in live distributions.
 - **Impact / Reversibility**: Isolated `try/except InvalidPackage` guard in `src/rosdistro_mcp/ingestion.py`.
+
+### DEC-PY-010: Full-Set Scoring Prior to Stateless Offset Slicing & Lazy Page Materialization
+- **Choice**: Score and deterministically sort all matching candidates for a distro (`search_packages`, `search_repos`, `search_interfaces`) or full BFS graph (`get_package_dependencies`) before applying `[offset : offset + limit]` slicing, without any premature SQLite/FTS5 `LIMIT` cap, and materialize JSON response payloads only for the returned slice.
+- **Alternatives Considered**: Pushing a capped SQL `LIMIT` into FTS5 queries; stateful server-side cursor tokens.
+- **Rationale**: Keeps the HTTP transport 100% stateless, guarantees exact `total_matches` / `total_ros` / `total_dependants`, ensures zero duplicates or gaps when paging through deep offsets (`0..100`, `100..200`, `300+`), and preserves low per-query latency via lazy JSON deserialization on non-page rows.
+- **Impact / Reversibility**: Contained in `src/rosdistro_mcp/storage.py`.

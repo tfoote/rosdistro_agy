@@ -730,7 +730,103 @@ async def suite_http_conformance(server_cmd: str, fixtures_dir: Path, schema_pat
                 assert cmp_slam["present_in"] == ["humble", "jazzy", "rolling"]
                 assert cmp_slam["distros"]["humble"]["version"] != cmp_slam["distros"]["rolling"]["version"]
 
-                # 9. MCP Tool error semantics (is_error=True)
+                # 9. Pagination checks across search_packages, search_repos, search_interfaces, get_package_dependencies
+                # 9a. search_packages full enumeration via offset/next_offset
+                paged_pkgs: list[str] = []
+                offset: int | None = 0
+                expected_total_pkgs = len(rolling_pkgs)
+                while offset is not None:
+                    page = await call_json_tool(
+                        session, "search_packages", {"query": "", "distro": "rolling", "limit": 10, "offset": offset}
+                    )
+                    assert page["offset"] == offset
+                    assert page["limit"] == 10
+                    assert page["total_matches"] == expected_total_pkgs
+                    paged_pkgs.extend(r["name"] for r in page["results"])
+                    if page["has_more"]:
+                        assert page["next_offset"] == offset + len(page["results"])
+                        offset = page["next_offset"]
+                    else:
+                        assert page["next_offset"] is None
+                        offset = None
+                assert len(paged_pkgs) == expected_total_pkgs, (
+                    f"Paginated package count mismatch: {len(paged_pkgs)} != {expected_total_pkgs}"
+                )
+                assert len(set(paged_pkgs)) == expected_total_pkgs, "Duplicate packages across pages"
+                assert set(paged_pkgs) == set(rolling_pkgs.keys())
+
+                # Non-empty query pagination consistency + out-of-range offset returns empty slice
+                sp_nav_all = await call_json_tool(session, "search_packages", {"query": "nav2", "distro": "rolling", "limit": 20, "offset": 0})
+                sp_nav_p1 = await call_json_tool(session, "search_packages", {"query": "nav2", "distro": "rolling", "limit": 2, "offset": 0})
+                sp_nav_p2 = await call_json_tool(session, "search_packages", {"query": "nav2", "distro": "rolling", "limit": 2, "offset": 2})
+                combined_nav = [r["name"] for r in sp_nav_p1["results"]] + [r["name"] for r in sp_nav_p2["results"]]
+                assert combined_nav == [r["name"] for r in sp_nav_all["results"][: len(combined_nav)]]
+                sp_past = await call_json_tool(session, "search_packages", {"query": "", "distro": "rolling", "limit": 10, "offset": 500})
+                assert sp_past["results"] == [] and sp_past["has_more"] is False and sp_past["next_offset"] is None
+
+                # 9b. search_repos full enumeration via offset/next_offset
+                sr_all = await call_json_tool(session, "search_repos", {"query": "", "distro": "rolling", "limit": 100, "offset": 0})
+                paged_repos: list[str] = []
+                offset = 0
+                while offset is not None:
+                    page = await call_json_tool(
+                        session, "search_repos", {"query": "", "distro": "rolling", "limit": 5, "offset": offset}
+                    )
+                    assert page["offset"] == offset and page["limit"] == 5
+                    assert page["total_matches"] == sr_all["total_matches"]
+                    paged_repos.extend(r["name"] for r in page["results"])
+                    offset = page["next_offset"] if page["has_more"] else None
+                assert paged_repos == [r["name"] for r in sr_all["results"]]
+                sr_past = await call_json_tool(session, "search_repos", {"query": "", "distro": "rolling", "limit": 5, "offset": 500})
+                assert sr_past["results"] == [] and sr_past["has_more"] is False and sr_past["next_offset"] is None
+
+                # 9c. search_interfaces full enumeration (empty query + pagination)
+                si_all = await call_json_tool(session, "search_interfaces", {"query": "", "distro": "rolling", "limit": 100, "offset": 0})
+                assert si_all["total_matches"] > 5
+                paged_ifaces: list[tuple[str, str, str]] = []
+                offset = 0
+                while offset is not None:
+                    page = await call_json_tool(
+                        session, "search_interfaces", {"query": "", "distro": "rolling", "limit": 4, "offset": offset}
+                    )
+                    assert page["offset"] == offset and page["limit"] == 4
+                    assert page["total_matches"] == si_all["total_matches"]
+                    paged_ifaces.extend((r["package"], r["kind"], r["path"]) for r in page["results"])
+                    offset = page["next_offset"] if page["has_more"] else None
+                assert paged_ifaces == [(r["package"], r["kind"], r["path"]) for r in si_all["results"]]
+                si_past = await call_json_tool(session, "search_interfaces", {"query": "", "distro": "rolling", "limit": 5, "offset": 500})
+                assert si_past["results"] == [] and si_past["has_more"] is False and si_past["next_offset"] is None
+
+                # 9d. get_package_dependencies forward & reverse pagination
+                paged_rev: list[str] = []
+                offset = 0
+                while offset is not None:
+                    page = await call_json_tool(
+                        session,
+                        "get_package_dependencies",
+                        {"package": "std_msgs", "distro": "rolling", "direction": "reverse", "depth": 2, "limit": 4, "offset": offset},
+                    )
+                    assert page["offset"] == offset and page["limit"] == 4
+                    assert page["reverse"]["total_dependants"] == len(exp_rev_d2)
+                    paged_rev.extend(d["name"] for d in page["reverse"]["dependants"])
+                    offset = page["reverse"]["next_offset"] if page["reverse"]["has_more"] else None
+                assert len(paged_rev) == len(exp_rev_d2) and set(paged_rev) == set(exp_rev_d2.keys())
+
+                paged_fwd: list[str] = []
+                offset = 0
+                while offset is not None:
+                    page = await call_json_tool(
+                        session,
+                        "get_package_dependencies",
+                        {"package": "desktop_full", "distro": "rolling", "direction": "forward", "depth": 2, "limit": 3, "offset": offset},
+                    )
+                    assert page["offset"] == offset and page["limit"] == 3
+                    assert page["forward"]["total_ros"] == len(exp_d2)
+                    paged_fwd.extend(d["name"] for d in page["forward"]["ros"])
+                    offset = page["forward"]["next_offset"] if page["forward"]["has_more"] else None
+                assert len(paged_fwd) == len(exp_d2) and set(paged_fwd) == set(exp_d2.keys())
+
+                # 9e. MCP Tool error semantics (is_error=True)
                 for bad_tool, bad_args in (
                     ("get_package", {"package": "nonexistent_pkg_xyz"}),
                     ("get_package", {"package": "rclcpp", "distro": "nonexistent_distro"}),
@@ -738,8 +834,14 @@ async def suite_http_conformance(server_cmd: str, fixtures_dir: Path, schema_pat
                     ("compare_package_distros", {"package": "nonexistent_pkg_xyz"}),
                     ("search_packages", {"limit": 0}),
                     ("search_packages", {"limit": 101}),
+                    ("search_packages", {"offset": -1}),
+                    ("search_repos", {"offset": -1}),
+                    ("search_interfaces", {"query": "LaserScan", "offset": -1}),
                     ("get_package_dependencies", {"package": "rclcpp", "direction": "invalid"}),
                     ("get_package_dependencies", {"package": "rclcpp", "depth": 4}),
+                    ("get_package_dependencies", {"package": "rclcpp", "limit": 0}),
+                    ("get_package_dependencies", {"package": "rclcpp", "limit": 501}),
+                    ("get_package_dependencies", {"package": "rclcpp", "offset": -1}),
                     ("search_interfaces", {"query": "LaserScan", "kind": "invalid"}),
                 ):
                     err_res = await session.call_tool(bad_tool, bad_args)

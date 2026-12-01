@@ -102,6 +102,9 @@ struct SearchPackagesArgs {
     /// Maximum number of results to return (`1..=100`, default `10`).
     #[serde(default)]
     limit: Option<i64>,
+    /// Zero-based pagination offset (`>= 0`, default `0`).
+    #[serde(default)]
+    offset: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -148,11 +151,18 @@ struct GetPackageDependenciesArgs {
     /// Traversal depth (`1..=3`, default `1`).
     #[serde(default)]
     depth: Option<i64>,
+    /// Maximum number of items per direction (`1..=500`, default `100`).
+    #[serde(default)]
+    limit: Option<i64>,
+    /// Zero-based pagination offset applied independently per direction (`>= 0`, default `0`).
+    #[serde(default)]
+    offset: Option<i64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 struct SearchInterfacesArgs {
-    /// Search query for ROS `.msg`, `.srv`, `.action`, or launch filenames/paths.
+    /// Search query for ROS `.msg`, `.srv`, `.action`, or launch filenames/paths (empty string enumerates all interfaces matching `kind`).
+    #[serde(default)]
     query: String,
     /// Target ROS distribution name (defaults to `rolling` if loaded).
     #[serde(default)]
@@ -163,6 +173,9 @@ struct SearchInterfacesArgs {
     /// Maximum number of results to return (`1..=100`, default `20`).
     #[serde(default)]
     limit: Option<i64>,
+    /// Zero-based pagination offset (`>= 0`, default `0`).
+    #[serde(default)]
+    offset: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -185,6 +198,9 @@ struct SearchReposArgs {
     /// Maximum number of results to return (`1..=100`, default `10`).
     #[serde(default)]
     limit: Option<i64>,
+    /// Zero-based pagination offset (`>= 0`, default `0`).
+    #[serde(default)]
+    offset: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -452,6 +468,13 @@ pub fn build_get_repo_json(distro: &DistroCatalog, repo: &RepoRecord) -> Value {
     })
 }
 
+fn pagination_flags(offset: usize, returned_len: usize, total: usize) -> (bool, Option<usize>) {
+    let end = offset.saturating_add(returned_len);
+    let has_more = end < total;
+    let next_offset = if has_more { Some(end) } else { None };
+    (has_more, next_offset)
+}
+
 fn handle_search_packages(
     snapshot: &CatalogSnapshot,
     search: &dyn SearchBackend,
@@ -464,6 +487,15 @@ fn handle_search_packages(
             format!("limit must be between 1 and 100, got {limit}"),
         );
     }
+    let offset = args.offset.unwrap_or(0);
+    if offset < 0 {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("offset must be >= 0, got {offset}"),
+        );
+    }
+    let limit_u = limit as usize;
+    let offset_u = offset as usize;
 
     let distro = match snapshot.resolve_distro(args.distro.as_deref()) {
         Ok(d) => d,
@@ -483,7 +515,8 @@ fn handle_search_packages(
         has_actions: args.has_actions,
         has_launch: args.has_launch,
         exclude_deprecated: args.exclude_deprecated,
-        limit: limit as usize,
+        limit: limit_u,
+        offset: offset_u,
     };
 
     let res = search.search_packages(distro, &filter);
@@ -515,10 +548,16 @@ fn handle_search_packages(
         })
         .collect();
 
+    let (has_more, next_offset) = pagination_flags(offset_u, results.len(), res.total_matches);
+
     ok_json(&json!({
         "distro": distro.name,
         "query": args.query,
         "total_matches": res.total_matches,
+        "offset": offset_u,
+        "limit": limit_u,
+        "has_more": has_more,
+        "next_offset": next_offset,
         "results": results,
     }))
 }
@@ -646,7 +685,23 @@ fn handle_get_package_dependencies(
             format!("depth must be between 1 and 3, got {depth}"),
         );
     }
+    let limit = args.limit.unwrap_or(100);
+    if !(1..=500).contains(&limit) {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("limit must be between 1 and 500, got {limit}"),
+        );
+    }
+    let offset = args.offset.unwrap_or(0);
+    if offset < 0 {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("offset must be >= 0, got {offset}"),
+        );
+    }
     let max_depth = depth as usize;
+    let limit_u = limit as usize;
+    let offset_u = offset as usize;
 
     let distro = match snapshot.resolve_distro(args.distro.as_deref()) {
         Ok(d) => d,
@@ -716,8 +771,11 @@ fn handle_get_package_dependencies(
             .collect();
         ros_items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
+        let total_ros = ros_items.len();
         let ros_json: Vec<Value> = ros_items
             .into_iter()
+            .skip(offset_u)
+            .take(limit_u)
             .map(|(d, name, tags)| {
                 json!({
                     "name": name,
@@ -726,9 +784,14 @@ fn handle_get_package_dependencies(
                 })
             })
             .collect();
+        let (fwd_has_more, fwd_next_offset) =
+            pagination_flags(offset_u, ros_json.len(), total_ros);
         let sys_json: Vec<String> = system_deps.into_iter().collect();
 
         json!({
+            "total_ros": total_ros,
+            "has_more": fwd_has_more,
+            "next_offset": fwd_next_offset,
             "ros": ros_json,
             "system": sys_json,
             "by_tag": start_pkg.dependencies.by_tag,
@@ -763,8 +826,11 @@ fn handle_get_package_dependencies(
             visited_depth.into_iter().map(|(n, d)| (d, n)).collect();
         rev_items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
+        let total_dependants = rev_items.len();
         let dependants_json: Vec<Value> = rev_items
             .into_iter()
+            .skip(offset_u)
+            .take(limit_u)
             .map(|(d, name)| {
                 json!({
                     "name": name,
@@ -772,8 +838,13 @@ fn handle_get_package_dependencies(
                 })
             })
             .collect();
+        let (rev_has_more, rev_next_offset) =
+            pagination_flags(offset_u, dependants_json.len(), total_dependants);
 
         json!({
+            "total_dependants": total_dependants,
+            "has_more": rev_has_more,
+            "next_offset": rev_next_offset,
             "dependants": dependants_json,
         })
     } else {
@@ -785,6 +856,8 @@ fn handle_get_package_dependencies(
         "package": start_pkg.name,
         "direction": direction,
         "depth": depth,
+        "offset": offset_u,
+        "limit": limit_u,
         "forward": forward_val,
         "reverse": reverse_val,
     }))
@@ -802,6 +875,15 @@ fn handle_search_interfaces(
             format!("limit must be between 1 and 100, got {limit}"),
         );
     }
+    let offset = args.offset.unwrap_or(0);
+    if offset < 0 {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("offset must be >= 0, got {offset}"),
+        );
+    }
+    let limit_u = limit as usize;
+    let offset_u = offset as usize;
 
     let normalized_kind = match args.kind.as_deref() {
         None => None,
@@ -829,7 +911,8 @@ fn handle_search_interfaces(
         &InterfaceSearchQuery {
             query: args.query.clone(),
             kind: normalized_kind.clone(),
-            limit: limit as usize,
+            limit: limit_u,
+            offset: offset_u,
         },
     );
 
@@ -851,11 +934,17 @@ fn handle_search_interfaces(
         })
         .collect();
 
+    let (has_more, next_offset) = pagination_flags(offset_u, results.len(), res.total_matches);
+
     ok_json(&json!({
         "distro": distro.name,
         "query": args.query,
         "kind": normalized_kind,
         "total_matches": res.total_matches,
+        "offset": offset_u,
+        "limit": limit_u,
+        "has_more": has_more,
+        "next_offset": next_offset,
         "results": results,
     }))
 }
@@ -872,6 +961,15 @@ fn handle_search_repos(
             format!("limit must be between 1 and 100, got {limit}"),
         );
     }
+    let offset = args.offset.unwrap_or(0);
+    if offset < 0 {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("offset must be >= 0, got {offset}"),
+        );
+    }
+    let limit_u = limit as usize;
+    let offset_u = offset as usize;
 
     let distro = match snapshot.resolve_distro(args.distro.as_deref()) {
         Ok(d) => d,
@@ -885,7 +983,8 @@ fn handle_search_repos(
             tag: args.tag,
             status: args.status,
             released_only: args.released_only,
-            limit: limit as usize,
+            limit: limit_u,
+            offset: offset_u,
         },
     );
 
@@ -914,10 +1013,16 @@ fn handle_search_repos(
         })
         .collect();
 
+    let (has_more, next_offset) = pagination_flags(offset_u, results.len(), res.total_matches);
+
     ok_json(&json!({
         "distro": distro.name,
         "query": args.query,
         "total_matches": res.total_matches,
+        "offset": offset_u,
+        "limit": limit_u,
+        "has_more": has_more,
+        "next_offset": next_offset,
         "results": results,
     }))
 }

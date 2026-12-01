@@ -18,7 +18,7 @@ use crate::search::{
     InterfaceSearchQuery, InterfaceSearchResult, PackageSearchFilter, PackageSearchResult,
     RepoSearchFilter, RepoSearchResult, ScoredInterfaceHit, ScoredPackageHit, ScoredRepoHit,
     SearchBackend, interface_quality_multiplier, package_matches_filter, package_quality_score,
-    parse_reference_time, repo_matches_filter, repo_quality_score, round_score,
+    paginate_hits, parse_reference_time, repo_matches_filter, repo_quality_score, round_score,
 };
 
 const WRITER_ARENA_BYTES: usize = 15_000_000;
@@ -526,8 +526,7 @@ impl SearchBackend for TantivySearchBackend {
                     .total_cmp(&a.score)
                     .then_with(|| distro.packages[a.package_idx].name.cmp(&distro.packages[b.package_idx].name))
             });
-            let total_matches = hits.len();
-            hits.truncate(filter.limit);
+            let (total_matches, hits) = paginate_hits(hits, filter.offset, filter.limit);
             return PackageSearchResult { total_matches, hits };
         }
 
@@ -584,8 +583,7 @@ impl SearchBackend for TantivySearchBackend {
                 .then_with(|| distro.packages[a.package_idx].name.cmp(&distro.packages[b.package_idx].name))
         });
 
-        let total_matches = hits.len();
-        hits.truncate(filter.limit);
+        let (total_matches, hits) = paginate_hits(hits, filter.offset, filter.limit);
         PackageSearchResult { total_matches, hits }
     }
 
@@ -615,13 +613,13 @@ impl SearchBackend for TantivySearchBackend {
             hits.sort_by(|a, b| {
                 let ia = &distro.interfaces[a.interface_idx];
                 let ib = &distro.interfaces[b.interface_idx];
-                ia.package
-                    .cmp(&ib.package)
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| ia.package.cmp(&ib.package))
                     .then_with(|| ia.kind.cmp(&ib.kind))
-                    .then_with(|| ia.name.cmp(&ib.name))
+                    .then_with(|| ia.path.cmp(&ib.path))
             });
-            let total_matches = hits.len();
-            hits.truncate(query.limit);
+            let (total_matches, hits) = paginate_hits(hits, query.offset, query.limit);
             return InterfaceSearchResult { total_matches, hits };
         }
 
@@ -685,15 +683,16 @@ impl SearchBackend for TantivySearchBackend {
             .collect();
 
         hits.sort_by(|a, b| {
-            b.score.total_cmp(&a.score).then_with(|| {
-                let ia = &distro.interfaces[a.interface_idx];
-                let ib = &distro.interfaces[b.interface_idx];
-                ia.package.cmp(&ib.package).then_with(|| ia.name.cmp(&ib.name))
-            })
+            let ia = &distro.interfaces[a.interface_idx];
+            let ib = &distro.interfaces[b.interface_idx];
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| ia.package.cmp(&ib.package))
+                .then_with(|| ia.kind.cmp(&ib.kind))
+                .then_with(|| ia.path.cmp(&ib.path))
         });
 
-        let total_matches = hits.len();
-        hits.truncate(query.limit);
+        let (total_matches, hits) = paginate_hits(hits, query.offset, query.limit);
         InterfaceSearchResult { total_matches, hits }
     }
 
@@ -721,8 +720,7 @@ impl SearchBackend for TantivySearchBackend {
                     .total_cmp(&a.score)
                     .then_with(|| distro.repos[a.repo_idx].name.cmp(&distro.repos[b.repo_idx].name))
             });
-            let total_matches = hits.len();
-            hits.truncate(filter.limit);
+            let (total_matches, hits) = paginate_hits(hits, filter.offset, filter.limit);
             return RepoSearchResult { total_matches, hits };
         }
 
@@ -776,8 +774,7 @@ impl SearchBackend for TantivySearchBackend {
                 .then_with(|| distro.repos[a.repo_idx].name.cmp(&distro.repos[b.repo_idx].name))
         });
 
-        let total_matches = hits.len();
-        hits.truncate(filter.limit);
+        let (total_matches, hits) = paginate_hits(hits, filter.offset, filter.limit);
         RepoSearchResult { total_matches, hits }
     }
 }

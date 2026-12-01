@@ -88,6 +88,12 @@ This document records the baseline architectural decisions from the initial `/gr
 - **Rationale**: Subtest `4A` intentionally overwrites `rolling-extended-cache.yaml.gz` on the shared mock HTTP server with `invalid/missing_config.yaml` to verify that a running server rejects corrupt hot reloads while keeping its last known-good snapshot live. Without restoring the valid fixture before `4B`, any compliant server starting fresh in `4B` correctly failed fast on the leftover corrupt payload. Restoring the mock server state fixes a genuine harness bug without weakening any contract assertion.
 - **Impact / Reversibility**: 8-line fix in `shared/conformance/run_conformance.py` (`suite_index_and_hot_reload`).
 
+### DEC-M0-005: Stateless Offset Pagination Across List-Returning MCP Tools
+- **Choice**: Add `offset: int = 0` (`>= 0`), `has_more: bool`, `next_offset: int | null`, and echoed `offset`/`limit` fields to `search_packages`, `search_repos`, `search_interfaces` (also defaulting `query: str = ""` to allow enumerating all interfaces), and `get_package_dependencies` (`limit: int = 100` in `1..=500`, `offset: int = 0`, plus `forward.total_ros`/`has_more`/`next_offset` and `reverse.total_dependants`/`has_more`/`next_offset`). Enforce deterministic tie-breaking (`(score DESC, name ASC)` for packages/repos, `(score DESC, package ASC, kind ASC, path ASC)` for interfaces, `(depth ASC, name ASC)` for dependencies) and score/fetch full candidate sets before slicing so pages never duplicate or drop items.
+- **Alternatives Considered**: Raising `limit` cap arbitrarily (risks blowing up LLM agent context windows on 2,000+ package distros or `std_msgs` dependants); stateful opaque server-side cursors (breaks stateless Streamable HTTP horizontal scaling).
+- **Rationale**: Offset pagination with explicit `total_matches`/`has_more`/`next_offset` stays 100% stateless across HTTP replicas, preserves compact per-call context budgets, and lets agents enumerate every package, repo, interface, or dependant cleanly across calls.
+- **Impact / Reversibility**: Backward-compatible additions in `shared/mcp_contract.md`, `shared/conformance/run_conformance.py`, `python/`, and `rust/`.
+
 ---
 
 ## Python Team Decisions (Rolled Up from `python/DECISIONS.md`)

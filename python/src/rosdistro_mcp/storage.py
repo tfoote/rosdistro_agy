@@ -654,6 +654,25 @@ class SQLiteQueryStore:
             "distros": out,
         }
 
+    @staticmethod
+    def _validate_pagination(limit: int, offset: int, *, max_limit: int) -> None:
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0 or limit > max_limit:
+            raise InvalidArgumentError(
+                f"limit must be an integer between 1 and {max_limit}, got {limit!r}"
+            )
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise InvalidArgumentError(
+                f"offset must be an integer >= 0, got {offset!r}"
+            )
+
+    @staticmethod
+    def _paginate_slice(items: list[Any], offset: int, limit: int) -> tuple[list[Any], bool, int | None]:
+        total = len(items)
+        page = items[offset : offset + limit]
+        has_more = (offset + len(page)) < total
+        next_offset = (offset + len(page)) if has_more else None
+        return page, has_more, next_offset
+
     # ------------------------------------------------------------------
     # Tool 2: search_packages
     # ------------------------------------------------------------------
@@ -675,9 +694,9 @@ class SQLiteQueryStore:
         has_launch: bool | None = None,
         exclude_deprecated: bool = False,
         limit: int = 10,
+        offset: int = 0,
     ) -> dict[str, Any]:
-        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0 or limit > 100:
-            raise InvalidArgumentError(f"limit must be an integer between 1 and 100, got {limit!r}")
+        self._validate_pagination(limit, offset, max_limit=100)
         resolved_distro = self.resolve_distro(distro)
         conn = self._get_conn()
 
@@ -779,8 +798,9 @@ class SQLiteQueryStore:
             scored.append((score, r["name"], r, licenses, tags))
 
         scored.sort(key=lambda x: (-x[0], x[1]))
+        page_rows, has_more, next_offset = self._paginate_slice(scored, offset, limit)
         top_results = []
-        for score, _name, r, licenses, tags in scored[:limit]:
+        for score, _name, r, licenses, tags in page_rows:
             top_results.append(
                 {
                     "name": r["name"],
@@ -807,6 +827,10 @@ class SQLiteQueryStore:
             "distro": resolved_distro,
             "query": query,
             "total_matches": len(scored),
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
+            "next_offset": next_offset,
             "results": top_results,
         }
 
@@ -976,6 +1000,8 @@ class SQLiteQueryStore:
         *,
         direction: str = "both",
         depth: int = 1,
+        limit: int = 100,
+        offset: int = 0,
     ) -> dict[str, Any]:
         if direction not in VALID_DIRECTIONS:
             raise InvalidArgumentError(
@@ -983,6 +1009,7 @@ class SQLiteQueryStore:
             )
         if not isinstance(depth, int) or isinstance(depth, bool) or depth < 1 or depth > 3:
             raise InvalidArgumentError(f"depth must be an integer in 1..=3, got {depth!r}")
+        self._validate_pagination(limit, offset, max_limit=500)
 
         resolved_distro = self.resolve_distro(distro)
         conn = self._get_conn()
@@ -1058,8 +1085,12 @@ class SQLiteQueryStore:
                 }
                 for name, dep_d in sorted(visited_depth.items(), key=lambda x: (x[1], x[0]))
             ]
+            ros_page, fwd_has_more, fwd_next_offset = self._paginate_slice(ros_list, offset, limit)
             forward_block = {
-                "ros": ros_list,
+                "total_ros": len(ros_list),
+                "has_more": fwd_has_more,
+                "next_offset": fwd_next_offset,
+                "ros": ros_page,
                 "system": sorted(system_deps),
                 "by_tag": start_by_tag,
             }
@@ -1093,11 +1124,16 @@ class SQLiteQueryStore:
                         if need_expand:
                             q_rev.append((nxt, d + 1))
 
+            dependants_list = [
+                {"name": name, "depth": dep_d}
+                for name, dep_d in sorted(visited_rev.items(), key=lambda x: (x[1], x[0]))
+            ]
+            rev_page, rev_has_more, rev_next_offset = self._paginate_slice(dependants_list, offset, limit)
             reverse_block = {
-                "dependants": [
-                    {"name": name, "depth": dep_d}
-                    for name, dep_d in sorted(visited_rev.items(), key=lambda x: (x[1], x[0]))
-                ]
+                "total_dependants": len(dependants_list),
+                "has_more": rev_has_more,
+                "next_offset": rev_next_offset,
+                "dependants": rev_page,
             }
 
         return {
@@ -1105,6 +1141,8 @@ class SQLiteQueryStore:
             "package": package,
             "direction": direction,
             "depth": depth,
+            "offset": offset,
+            "limit": limit,
             "forward": forward_block,
             "reverse": reverse_block,
         }
@@ -1115,14 +1153,14 @@ class SQLiteQueryStore:
 
     def search_interfaces(
         self,
-        query: str,
+        query: str = "",
         distro: str | None = None,
         *,
         kind: str | None = None,
         limit: int = 20,
+        offset: int = 0,
     ) -> dict[str, Any]:
-        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0 or limit > 100:
-            raise InvalidArgumentError(f"limit must be an integer between 1 and 100, got {limit!r}")
+        self._validate_pagination(limit, offset, max_limit=100)
         if kind is not None and kind not in VALID_INTERFACE_KINDS:
             raise InvalidArgumentError(
                 f"kind must be one of {sorted(VALID_INTERFACE_KINDS)}, got {kind!r}"
@@ -1165,7 +1203,7 @@ class SQLiteQueryStore:
             if not rows and or_q and or_q != and_q:
                 rows = _fetch_fts(or_q)
 
-        scored: list[tuple[float, str, str, dict[str, Any]]] = []
+        scored: list[tuple[float, str, str, str, sqlite3.Row]] = []
         for r in rows:
             feat = InterfaceScoreFeatures(
                 name=r["name"],
@@ -1178,31 +1216,34 @@ class SQLiteQueryStore:
                 raw_bm25=float(r["raw_bm25"]),
             )
             score = self.scorer.score_interface(feat, query)
-            scored.append(
-                (
-                    score,
-                    r["name"],
-                    r["package"],
-                    {
-                        "package": r["package"],
-                        "repo": r["repo"],
-                        "kind": r["kind"],
-                        "name": r["name"],
-                        "path": r["path"],
-                        "browse_uri": r["browse_uri"],
-                        "raw_uri": r["raw_uri"],
-                        "score": score,
-                    },
-                )
-            )
+            scored.append((score, r["package"], r["kind"], r["path"], r))
 
-        scored.sort(key=lambda x: (-x[0], x[1], x[2]))
+        # Deterministic ordering across pages: (score DESC, package ASC, kind ASC, path ASC)
+        scored.sort(key=lambda x: (-x[0], x[1], x[2], x[3]))
+        page_rows, has_more, next_offset = self._paginate_slice(scored, offset, limit)
+        results = [
+            {
+                "package": r["package"],
+                "repo": r["repo"],
+                "kind": r["kind"],
+                "name": r["name"],
+                "path": r["path"],
+                "browse_uri": r["browse_uri"],
+                "raw_uri": r["raw_uri"],
+                "score": score,
+            }
+            for score, _pkg, _kind, _path, r in page_rows
+        ]
         return {
             "distro": resolved_distro,
             "query": query,
             "kind": kind,
             "total_matches": len(scored),
-            "results": [x[3] for x in scored[:limit]],
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
+            "next_offset": next_offset,
+            "results": results,
         }
 
     # ------------------------------------------------------------------
@@ -1218,9 +1259,9 @@ class SQLiteQueryStore:
         status: str | None = None,
         released_only: bool = False,
         limit: int = 10,
+        offset: int = 0,
     ) -> dict[str, Any]:
-        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0 or limit > 100:
-            raise InvalidArgumentError(f"limit must be an integer between 1 and 100, got {limit!r}")
+        self._validate_pagination(limit, offset, max_limit=100)
         resolved_distro = self.resolve_distro(distro)
         conn = self._get_conn()
 
@@ -1262,7 +1303,7 @@ class SQLiteQueryStore:
             if not rows and or_q and or_q != and_q:
                 rows = _fetch_fts(or_q)
 
-        scored: list[tuple[float, str, dict[str, Any]]] = []
+        scored: list[tuple[float, str, sqlite3.Row]] = []
         for r in rows:
             feat = RepoScoreFeatures(
                 name=r["name"],
@@ -1274,36 +1315,39 @@ class SQLiteQueryStore:
                 raw_bm25=float(r["raw_bm25"]),
             )
             score = self.scorer.score_repo(feat, query, self.reference_dt)
-            scored.append(
-                (
-                    score,
-                    r["name"],
-                    {
-                        "name": r["name"],
-                        "uri": r["uri"],
-                        "vcs_type": r["vcs_type"],
-                        "version": r["version"],
-                        "ref": r["ref"],
-                        "released": bool(r["released"]),
-                        "status": r["status"],
-                        "stars": r["stars"],
-                        "tags": json.loads(r["tags_json"]),
-                        "description": r["description"],
-                        "last_commit_time": r["last_commit_time"],
-                        "packages_count": r["packages_count"],
-                        "packages": json.loads(r["packages_json"]),
-                        "failed": bool(r["failed"]),
-                        "score": score,
-                    },
-                )
-            )
+            scored.append((score, r["name"], r))
 
         scored.sort(key=lambda x: (-x[0], x[1]))
+        page_rows, has_more, next_offset = self._paginate_slice(scored, offset, limit)
+        results = [
+            {
+                "name": r["name"],
+                "uri": r["uri"],
+                "vcs_type": r["vcs_type"],
+                "version": r["version"],
+                "ref": r["ref"],
+                "released": bool(r["released"]),
+                "status": r["status"],
+                "stars": r["stars"],
+                "tags": json.loads(r["tags_json"]),
+                "description": r["description"],
+                "last_commit_time": r["last_commit_time"],
+                "packages_count": r["packages_count"],
+                "packages": json.loads(r["packages_json"]),
+                "failed": bool(r["failed"]),
+                "score": score,
+            }
+            for score, _name, r in page_rows
+        ]
         return {
             "distro": resolved_distro,
             "query": query,
             "total_matches": len(scored),
-            "results": [x[2] for x in scored[:limit]],
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
+            "next_offset": next_offset,
+            "results": results,
         }
 
     # ------------------------------------------------------------------

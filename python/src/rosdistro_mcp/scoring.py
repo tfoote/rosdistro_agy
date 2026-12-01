@@ -108,6 +108,7 @@ class SearchBackend(Protocol):
         has_launch: bool | None = None,
         exclude_deprecated: bool = False,
         limit: int = 10,
+        offset: int = 0,
     ) -> dict[str, Any]: ...
 
     def get_package(self, package: str, distro: str | None = None) -> dict[str, Any]: ...
@@ -129,15 +130,18 @@ class SearchBackend(Protocol):
         *,
         direction: str = "both",
         depth: int = 1,
+        limit: int = 100,
+        offset: int = 0,
     ) -> dict[str, Any]: ...
 
     def search_interfaces(
         self,
-        query: str,
+        query: str = "",
         distro: str | None = None,
         *,
         kind: str | None = None,
         limit: int = 20,
+        offset: int = 0,
     ) -> dict[str, Any]: ...
 
     def search_repos(
@@ -149,6 +153,7 @@ class SearchBackend(Protocol):
         status: str | None = None,
         released_only: bool = False,
         limit: int = 10,
+        offset: int = 0,
     ) -> dict[str, Any]: ...
 
     def get_repo(self, repo: str, distro: str | None = None) -> dict[str, Any]: ...

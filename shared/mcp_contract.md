@@ -243,12 +243,17 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   - `has_launch: bool | None = None`
   - `exclude_deprecated: bool = False`
   - `limit: int = 10` (must be `1..=100`)
+  - `offset: int = 0` (must be `>= 0`; if `offset >= total_matches`, returns `results: []`, `has_more: false`, `next_offset: null`)
 - **Returns**:
 ```json
 {
   "distro": "rolling",
   "query": "lidar slam",
   "total_matches": 1,
+  "offset": 0,
+  "limit": 10,
+  "has_more": false,
+  "next_offset": null,
   "results": [
     {
       "name": "slam_toolbox",
@@ -273,7 +278,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   ]
 }
 ```
-(`total_matches` is total matching packages before applying `limit`.)
+(`total_matches` is total matching packages before applying `offset`/`limit`. `has_more` is `offset + len(results) < total_matches`; `next_offset` is `offset + len(results)` when `has_more` is `true`, else `null`. Results MUST have deterministic ordering `(score DESC, name ASC)` across pages with no duplicates or gaps.)
 
 ### 4.3 `get_package`
 - **Arguments**: `package: str`, `distro: str | None = None`
@@ -377,6 +382,8 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   - `distro: str | None = None`
   - `direction: str = "both"` (`"forward"` | `"reverse"` | `"both"`)
   - `depth: int = 1` (`1..=3`)
+  - `limit: int = 100` (`1..=500`; applies independently to `forward.ros` and `reverse.dependants`)
+  - `offset: int = 0` (`>= 0`; applies independently to `forward.ros` and `reverse.dependants`)
 - **Returns**:
 ```json
 {
@@ -384,7 +391,12 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   "package": "nav2_bt_navigator",
   "direction": "both",
   "depth": 1,
+  "offset": 0,
+  "limit": 100,
   "forward": {
+    "total_ros": 1,
+    "has_more": false,
+    "next_offset": null,
     "ros": [{"name": "nav2_msgs", "depth": 1, "tags": ["build_depend", "build_export_depend", "exec_depend"]}],
     "system": ["behaviortree_cpp_v3"],
     "by_tag": {
@@ -398,19 +410,24 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
     }
   },
   "reverse": {
+    "total_dependants": 1,
+    "has_more": false,
+    "next_offset": null,
     "dependants": [{"name": "nav2_bringup", "depth": 1}]
   }
 }
 ```
 - When `direction == "forward"`, `"reverse"` is `null`. When `direction == "reverse"`, `"forward"` is `null`.
 - For `depth > 1`, BFS over `dependencies.ros` / `dependants` avoiding cycles and recording minimum `depth` per reachable package. `forward.system` contains sorted unique external dependencies across visited packages (up to `depth - 1` hops, i.e., deps of all visited ROS packages). For `depth > 1` transitive ROS deps, `tags` lists the roles on the edge(s) reaching that node (or `[]` if aggregated).
+- `forward.ros` and `reverse.dependants` MUST be deterministically sorted by `(depth ASC, name ASC)` prior to applying `[offset : offset + limit]`. `has_more` / `next_offset` reflect whether additional items remain beyond `offset + len(slice)`.
 
 ### 4.6 `search_interfaces`
 - **Arguments**:
-  - `query: str`
+  - `query: str = ""` (empty string enumerates all interfaces matching `kind`)
   - `distro: str | None = None`
   - `kind: str | None = None` (`"msg"` | `"srv"` | `"action"` | `"launch"` | `null`)
   - `limit: int = 20` (`1..=100`)
+  - `offset: int = 0` (`>= 0`)
 - **Returns**:
 ```json
 {
@@ -418,6 +435,10 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   "query": "NavigateToPose",
   "kind": null,
   "total_matches": 1,
+  "offset": 0,
+  "limit": 20,
+  "has_more": false,
+  "next_offset": null,
   "results": [
     {
       "package": "nav2_msgs",
@@ -432,6 +453,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   ]
 }
 ```
+(Deterministic ordering across pages: `(score DESC, package ASC, kind ASC, path ASC)`.)
 
 ### 4.7 `search_repos`
 - **Arguments**:
@@ -441,12 +463,17 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   - `status: str | None = None` (exact case-insensitive match on `status`)
   - `released_only: bool = False`
   - `limit: int = 10` (`1..=100`)
+  - `offset: int = 0` (`>= 0`)
 - **Returns**:
 ```json
 {
   "distro": "rolling",
   "query": "navigation",
   "total_matches": 1,
+  "offset": 0,
+  "limit": 10,
+  "has_more": false,
+  "next_offset": null,
   "results": [
     {
       "name": "navigation2",
@@ -468,6 +495,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   ]
 }
 ```
+(Deterministic ordering across pages: `(score DESC, name ASC)`.)
 
 ### 4.8 `get_repo`
 - **Arguments**: `repo: str`, `distro: str | None = None`

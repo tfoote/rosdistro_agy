@@ -125,6 +125,7 @@ async fn search_ranking_filters_and_prebuilt_roundtrip() {
                 query: "NavigateToPose".to_string(),
                 kind: Some("action".to_string()),
                 limit: 10,
+                offset: 0,
             },
         );
         assert!(
@@ -152,5 +153,153 @@ async fn search_ranking_filters_and_prebuilt_roundtrip() {
                 .any(|h| rolling.repos[h.repo_idx].name == "navigation2"),
             "[{label}] missing navigation2 repo"
         );
+
+        // 7. Full stateless offset pagination with zero duplicates or gaps
+        let mut paged_pkgs: Vec<String> = Vec::new();
+        let mut offset = 0usize;
+        loop {
+            let page = backend.search_packages(
+                rolling,
+                &PackageSearchFilter {
+                    query: String::new(),
+                    limit: 7,
+                    offset,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(page.total_matches, rolling.packages.len());
+            for h in &page.hits {
+                paged_pkgs.push(rolling.packages[h.package_idx].name.clone());
+            }
+            offset += page.hits.len();
+            if offset >= page.total_matches {
+                break;
+            }
+            assert!(!page.hits.is_empty());
+        }
+        assert_eq!(paged_pkgs.len(), rolling.packages.len());
+        let unique_pkgs: std::collections::BTreeSet<&str> =
+            paged_pkgs.iter().map(String::as_str).collect();
+        assert_eq!(
+            unique_pkgs.len(),
+            rolling.packages.len(),
+            "[{label}] duplicate packages across pages"
+        );
+
+        // Non-empty query pagination consistency + past-end offset
+        let nav_all = backend.search_packages(
+            rolling,
+            &PackageSearchFilter {
+                query: "nav2".to_string(),
+                limit: 100,
+                offset: 0,
+                ..Default::default()
+            },
+        );
+        let nav_p1 = backend.search_packages(
+            rolling,
+            &PackageSearchFilter {
+                query: "nav2".to_string(),
+                limit: 2,
+                offset: 0,
+                ..Default::default()
+            },
+        );
+        let nav_p2 = backend.search_packages(
+            rolling,
+            &PackageSearchFilter {
+                query: "nav2".to_string(),
+                limit: 2,
+                offset: 2,
+                ..Default::default()
+            },
+        );
+        assert_eq!(nav_p1.total_matches, nav_all.total_matches);
+        assert_eq!(nav_p2.total_matches, nav_all.total_matches);
+        let combined_nav: Vec<usize> = nav_p1
+            .hits
+            .iter()
+            .chain(nav_p2.hits.iter())
+            .map(|h| h.package_idx)
+            .collect();
+        let expected_nav: Vec<usize> = nav_all
+            .hits
+            .iter()
+            .take(combined_nav.len())
+            .map(|h| h.package_idx)
+            .collect();
+        assert_eq!(combined_nav, expected_nav, "[{label}] nav2 page mismatch");
+
+        let past_end = backend.search_packages(
+            rolling,
+            &PackageSearchFilter {
+                query: String::new(),
+                limit: 10,
+                offset: 10_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(past_end.total_matches, rolling.packages.len());
+        assert!(past_end.hits.is_empty());
+
+        // Repo full pagination
+        let mut paged_repos: Vec<String> = Vec::new();
+        let mut r_offset = 0usize;
+        loop {
+            let page = backend.search_repos(
+                rolling,
+                &RepoSearchFilter {
+                    query: String::new(),
+                    limit: 5,
+                    offset: r_offset,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(page.total_matches, rolling.repos.len());
+            for h in &page.hits {
+                paged_repos.push(rolling.repos[h.repo_idx].name.clone());
+            }
+            r_offset += page.hits.len();
+            if r_offset >= page.total_matches {
+                break;
+            }
+        }
+        assert_eq!(paged_repos.len(), rolling.repos.len());
+        let unique_repos: std::collections::BTreeSet<&str> =
+            paged_repos.iter().map(String::as_str).collect();
+        assert_eq!(unique_repos.len(), rolling.repos.len());
+
+        // Interface full enumeration (empty query) pagination
+        let all_ifaces = backend.search_interfaces(
+            rolling,
+            &InterfaceSearchQuery {
+                query: String::new(),
+                kind: None,
+                limit: 100,
+                offset: 0,
+            },
+        );
+        assert_eq!(all_ifaces.total_matches, rolling.interfaces.len());
+        let mut paged_ifaces: Vec<usize> = Vec::new();
+        let mut i_offset = 0usize;
+        loop {
+            let page = backend.search_interfaces(
+                rolling,
+                &InterfaceSearchQuery {
+                    query: String::new(),
+                    kind: None,
+                    limit: 4,
+                    offset: i_offset,
+                },
+            );
+            assert_eq!(page.total_matches, all_ifaces.total_matches);
+            paged_ifaces.extend(page.hits.iter().map(|h| h.interface_idx));
+            i_offset += page.hits.len();
+            if i_offset >= page.total_matches {
+                break;
+            }
+        }
+        let expected_ifaces: Vec<usize> = all_ifaces.hits.iter().map(|h| h.interface_idx).collect();
+        assert_eq!(paged_ifaces, expected_ifaces);
     }
 }

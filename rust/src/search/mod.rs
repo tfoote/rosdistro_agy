@@ -20,6 +20,7 @@ pub struct PackageSearchFilter {
     pub has_launch: Option<bool>,
     pub exclude_deprecated: bool,
     pub limit: usize,
+    pub offset: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -34,11 +35,12 @@ pub struct PackageSearchResult {
     pub hits: Vec<ScoredPackageHit>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct InterfaceSearchQuery {
     pub query: String,
     pub kind: Option<String>,
     pub limit: usize,
+    pub offset: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +62,7 @@ pub struct RepoSearchFilter {
     pub status: Option<String>,
     pub released_only: bool,
     pub limit: usize,
+    pub offset: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -245,4 +248,14 @@ fn recency_decay(commit_time: Option<&str>, reference_time: Option<DateTime<Utc>
 
 pub fn round_score(score: f64) -> f64 {
     (score * 10_000.0).round() / 10_000.0
+}
+
+/// Slice a deterministically sorted hit vector using `(offset, limit)`, returning `(total, page)`.
+pub fn paginate_hits<T>(items: Vec<T>, offset: usize, limit: usize) -> (usize, Vec<T>) {
+    let total = items.len();
+    if offset >= total || limit == 0 {
+        return (total, Vec::new());
+    }
+    let page = items.into_iter().skip(offset).take(limit).collect();
+    (total, page)
 }

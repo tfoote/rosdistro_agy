@@ -65,6 +65,33 @@ async def test_mcp_surface_tools_resources_prompts(app_state: AppState) -> None:
     # Verify tool error raises ToolError (converted to isError=True by MCP protocol handler)
     with pytest.raises(ToolError):
         await mcp.call_tool("get_package", {"package": "nonexistent_pkg"})
+    for bad_tool, bad_args in (
+        ("search_packages", {"offset": -1}),
+        ("search_repos", {"offset": -1}),
+        ("search_interfaces", {"offset": -1}),
+        ("get_package_dependencies", {"package": "rclcpp", "limit": 0}),
+        ("get_package_dependencies", {"package": "rclcpp", "limit": 501}),
+        ("get_package_dependencies", {"package": "rclcpp", "offset": -1}),
+    ):
+        with pytest.raises(ToolError):
+            await mcp.call_tool(bad_tool, bad_args)
+
+    # Verify MCP tool pagination across search_packages, search_repos, search_interfaces (omitted query), get_package_dependencies
+    sp_p1 = json.loads((await mcp.call_tool("search_packages", {"distro": "rolling", "limit": 5, "offset": 0})).content[0].text)
+    assert sp_p1["offset"] == 0 and sp_p1["limit"] == 5 and sp_p1["has_more"] is True and sp_p1["next_offset"] == 5
+    sp_p2 = json.loads((await mcp.call_tool("search_packages", {"distro": "rolling", "limit": 5, "offset": 5})).content[0].text)
+    assert sp_p2["offset"] == 5 and set(r["name"] for r in sp_p1["results"]).isdisjoint(r["name"] for r in sp_p2["results"])
+
+    si_empty = json.loads((await mcp.call_tool("search_interfaces", {"distro": "rolling", "limit": 4, "offset": 0})).content[0].text)
+    assert si_empty["query"] == "" and si_empty["total_matches"] > 4 and si_empty["has_more"] is True and si_empty["next_offset"] == 4
+
+    sr_p1 = json.loads((await mcp.call_tool("search_repos", {"distro": "rolling", "limit": 5, "offset": 0})).content[0].text)
+    assert sr_p1["offset"] == 0 and sr_p1["limit"] == 5 and sr_p1["has_more"] is True and sr_p1["next_offset"] == 5
+
+    dep_p1 = json.loads(
+        (await mcp.call_tool("get_package_dependencies", {"package": "std_msgs", "distro": "rolling", "direction": "reverse", "depth": 2, "limit": 3, "offset": 0})).content[0].text
+    )
+    assert dep_p1["offset"] == 0 and dep_p1["limit"] == 3 and dep_p1["reverse"]["has_more"] is True and dep_p1["reverse"]["next_offset"] == 3
 
     # Verify all 5 resources
     r1 = list(await mcp.read_resource("ros://distros"))

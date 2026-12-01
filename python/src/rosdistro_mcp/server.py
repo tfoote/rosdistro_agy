@@ -77,7 +77,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
             raise _tool_error(exc) from exc
 
     @mcp.tool(
-        description="Search ROS packages in a distribution using full-text BM25 + ROS-aware quality ranking and structured filters.",
+        description="Search ROS packages in a distribution using full-text BM25 + ROS-aware quality ranking and structured filters (supports stateless offset/limit pagination).",
         structured_output=False,
     )
     def search_packages(
@@ -95,6 +95,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
         has_launch: bool | None = None,
         exclude_deprecated: bool = False,
         limit: int = 10,
+        offset: int = 0,
     ) -> str:
         try:
             result = state.get_store().search_packages(
@@ -112,6 +113,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
                 has_launch=has_launch,
                 exclude_deprecated=exclude_deprecated,
                 limit=limit,
+                offset=offset,
             )
             return _json_text(result)
         except QueryError as exc:
@@ -152,7 +154,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
             raise _tool_error(exc) from exc
 
     @mcp.tool(
-        description="Inspect forward and/or reverse ROS package dependencies up to depth 1..3.",
+        description="Inspect forward and/or reverse ROS package dependencies up to depth 1..3 (supports stateless offset/limit pagination on forward.ros and reverse.dependants).",
         structured_output=False,
     )
     def get_package_dependencies(
@@ -160,35 +162,45 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
         distro: str | None = None,
         direction: str = "both",
         depth: int = 1,
+        limit: int = 100,
+        offset: int = 0,
     ) -> str:
         try:
             return _json_text(
                 state.get_store().get_package_dependencies(
-                    package, distro, direction=direction, depth=depth
+                    package,
+                    distro,
+                    direction=direction,
+                    depth=depth,
+                    limit=limit,
+                    offset=offset,
                 )
             )
         except QueryError as exc:
             raise _tool_error(exc) from exc
 
     @mcp.tool(
-        description="Search ROS message (.msg), service (.srv), action (.action), and launch files across packages in a distribution.",
+        description="Search or enumerate ROS message (.msg), service (.srv), action (.action), and launch files across packages in a distribution (supports stateless offset/limit pagination).",
         structured_output=False,
     )
     def search_interfaces(
-        query: str,
+        query: str = "",
         distro: str | None = None,
         kind: str | None = None,
         limit: int = 20,
+        offset: int = 0,
     ) -> str:
         try:
             return _json_text(
-                state.get_store().search_interfaces(query, distro, kind=kind, limit=limit)
+                state.get_store().search_interfaces(
+                    query, distro, kind=kind, limit=limit, offset=offset
+                )
             )
         except QueryError as exc:
             raise _tool_error(exc) from exc
 
     @mcp.tool(
-        description="Search ROS source/release repositories by text query, tag, maintenance status, or release state.",
+        description="Search ROS source/release repositories by text query, tag, maintenance status, or release state (supports stateless offset/limit pagination).",
         structured_output=False,
     )
     def search_repos(
@@ -198,6 +210,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
         status: str | None = None,
         released_only: bool = False,
         limit: int = 10,
+        offset: int = 0,
     ) -> str:
         try:
             return _json_text(
@@ -208,6 +221,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
                     status=status,
                     released_only=released_only,
                     limit=limit,
+                    offset=offset,
                 )
             )
         except QueryError as exc:
