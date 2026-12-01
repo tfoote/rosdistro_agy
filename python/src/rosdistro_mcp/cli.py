@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 from pathlib import Path
 import sys
 from typing import Sequence
@@ -34,14 +35,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--host",
-        default="127.0.0.1",
-        help="Bind address for --transport http (default: 127.0.0.1).",
+        default=os.environ.get("ROSDISTRO_MCP_HOST", "127.0.0.1"),
+        help="Bind address for --transport http (default: 127.0.0.1, or ROSDISTRO_MCP_HOST).",
     )
     parser.add_argument(
         "--port",
         type=int,
-        default=8000,
-        help="Bind port for --transport http (default: 8000).",
+        default=int(os.environ.get("ROSDISTRO_MCP_PORT", "8000")),
+        help="Bind port for --transport http (default: 8000, or ROSDISTRO_MCP_PORT).",
     )
     parser.add_argument(
         "--cache-dir",

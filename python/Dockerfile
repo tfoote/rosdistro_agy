@@ -23,7 +23,9 @@ FROM python:3.13-slim AS runtime
 
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    ROSDISTRO_MCP_HOST=0.0.0.0 \
+    ROSDISTRO_MCP_PORT=8000
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libyaml-0-2 \

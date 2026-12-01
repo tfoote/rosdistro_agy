@@ -23,11 +23,11 @@ pub struct Cli {
     pub transport: TransportMode,
 
     /// Bind address for `--transport http`
-    #[arg(long, default_value = "127.0.0.1")]
+    #[arg(long, env = "ROSDISTRO_MCP_HOST", default_value = "127.0.0.1")]
     pub host: String,
 
     /// Bind port for `--transport http`
-    #[arg(long, default_value_t = 8000)]
+    #[arg(long, env = "ROSDISTRO_MCP_PORT", default_value_t = 8000)]
     pub port: u16,
 
     /// Local directory containing `<distro>-extended-cache.yaml` and/or `.yaml.gz` files
