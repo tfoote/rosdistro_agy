@@ -913,6 +913,14 @@ async def suite_index_and_hot_reload(server_cmd: str, fixtures_dir: Path, schema
         finally:
             stop_server_proc(proc, out_f, err_f)
 
+        # Restore valid rolling cache on mock server before starting fresh 4B server
+        mock.update_file(
+            "rolling-extended-cache.yaml.gz",
+            (fixtures_dir / "rolling-extended-cache.yaml.gz").read_bytes(),
+            etag="v1-restored",
+            last_modified="Tue, 01 Dec 2026 00:00:00 GMT",
+        )
+
         # 4B. --index-url with --distros all => includes iron + noetic (ROS 1 docs_uri)
         port_all = pick_free_port()
         cmd_all = build_server_cmd(

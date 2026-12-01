@@ -10,3 +10,5 @@ prebuilt/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+*.egg-info/
+
