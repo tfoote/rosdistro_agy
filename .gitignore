@@ -1,0 +1,12 @@
+.venv/
+**/.venv/
+**/__pycache__/
+*.pyc
+rust/target/
+*.db
+*.db-wal
+*.db-shm
+prebuilt/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

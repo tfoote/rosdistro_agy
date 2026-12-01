@@ -1,0 +1,44 @@
+%YAML 1.1
+---
+type: index
+version: 4
+distributions:
+  humble:
+    distribution:
+    - humble/distribution.yaml
+    distribution_cache: humble-cache.yaml.gz
+    extended_distribution_cache: humble-extended-cache.yaml.gz
+    distribution_status: active
+    distribution_type: ros2
+    python_version: 3
+  jazzy:
+    distribution:
+    - jazzy/distribution.yaml
+    distribution_cache: jazzy-cache.yaml.gz
+    distribution_status: active
+    distribution_type: ros2
+    python_version: 3
+  rolling:
+    distribution:
+    - rolling/distribution.yaml
+    distribution_cache: rolling-cache.yaml.gz
+    extended_distribution_cache: rolling-extended-cache.yaml.gz
+    distribution_status: rolling
+    distribution_type: ros2
+    python_version: 3
+  iron:
+    distribution:
+    - iron/distribution.yaml
+    distribution_cache: iron-cache.yaml.gz
+    extended_distribution_cache: iron-extended-cache.yaml.gz
+    distribution_status: end-of-life
+    distribution_type: ros2
+    python_version: 3
+  noetic:
+    distribution:
+    - noetic/distribution.yaml
+    distribution_cache: noetic-cache.yaml.gz
+    extended_distribution_cache: noetic-extended-cache.yaml.gz
+    distribution_status: end-of-life
+    distribution_type: ros1
+    python_version: 3

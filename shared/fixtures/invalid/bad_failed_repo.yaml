@@ -1,0 +1,912 @@
+config:
+  failure_retry_delta: null
+  fallback_src_to_doc: true
+  limit: null
+  min_update_delta: 3600
+  release_package_resources:
+    CHANGELOG.rst:
+      enabled: true
+      max_lines: 100
+    README.md:
+      enabled: true
+      max_lines: 100
+    package.xml:
+      enabled: true
+  source_package_resources:
+    CHANGELOG.rst:
+      enabled: true
+      max_lines: 100
+    README.md:
+      enabled: true
+      max_lines: 100
+    action_files:
+      enabled: true
+    launch_files:
+      enabled: true
+    msg_files:
+      enabled: true
+    package.xml:
+      enabled: true
+    srv_files:
+      enabled: true
+  source_repo_metadata:
+    contributing:
+      enabled: true
+      max_lines: 100
+    description:
+      enabled: true
+    last_commit_time:
+      enabled: true
+    readme:
+      enabled: true
+      max_lines: 100
+    stars:
+      enabled: true
+    tags:
+      enabled: true
+  yaml_alias_min_length: 300
+distribution_file:
+  release_platforms:
+    ubuntu:
+    - noble
+  repositories:
+    apriltag_ros: {release: {tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://gitlab.com/ros-perception/apriltag_ros-release.git', version: 3.3.0-1}, source: {type: git, url: 'https://gitlab.com/ros-perception/apriltag_ros.git', version: main}, status: maintained}
+    broken_upstream_driver: {source: {type: git, url: 'https://github.com/example-broken/broken_upstream_driver.git', version: main}, status: end-of-life}
+    common_interfaces: {release: {packages: [std_msgs, geometry_msgs, sensor_msgs, nav_msgs], tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://github.com/ros2-gbp/common_interfaces-release.git', version: 4.4.0-1}, source: {type: git, url: 'https://github.com/ros2/common_interfaces.git', version: main}, status: maintained}
+    doc_only_perception: {doc: {type: git, url: 'https://github.com/ros-perception/pointcloud_to_laserscan.git', version: main}, status: maintained}
+    flaky_teleop_repo: {source: {type: git, url: 'https://github.com/example-flaky/flaky_teleop_repo.git', version: main}, status: maintained}
+    fmt1_bridge_utils: {source: {type: git, url: 'https://bitbucket.org/ros-utils/fmt1_bridge_utils.git', version: main}, status: developed}
+    image_pipeline: {release: {packages: [camera_calibration, image_proc], tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://github.com/ros2-gbp/image_pipeline-release.git', version: 3.2.0-1}, source: {type: git, url: 'https://github.com/ros-perception/image_pipeline.git', version: main}, status: maintained}
+    navigation2: {release: {packages: [nav2_msgs, nav2_core, nav2_bt_navigator, nav2_planner, nav2_bringup], tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://github.com/ros2-gbp/navigation2-release.git', version: 1.4.0-1}, source: {type: git, url: 'https://github.com/ros-navigation/navigation2.git', version: main}, status: maintained}
+    rclcpp: {release: {tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://github.com/ros2-gbp/rclcpp-release.git', version: 21.2.0-1}, source: {type: git, url: 'https://github.com/ros2/rclcpp.git', version: main}, status: maintained}
+    rclpy: {release: {tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://github.com/ros2-gbp/rclpy-release.git', version: 5.2.0-1}, source: {type: git, url: 'https://github.com/ros2/rclpy.git', version: main}, status: maintained}
+    rolling_experimental: {source: {type: git, url: 'https://github.com/ros-navigation/rolling_experimental.git', version: main}, status: developed}
+    ros2_control: {release: {packages: [controller_interface, diff_drive_controller], tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://github.com/ros2-gbp/ros2_control-release.git', version: 4.3.0-1}, source: {type: git, url: 'https://github.com/ros-controls/ros2_control.git', version: main}, status: maintained}
+    slam_toolbox: {release: {tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://github.com/SteveMacenski/slam_toolbox-release.git', version: 2.9.0-1}, source: {type: git, url: 'https://github.com/SteveMacenski/slam_toolbox.git', version: main}, status: maintained}
+    tf_tools: {release: {packages: [tf2_ros, legacy_tf_bridge], tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://github.com/ros2-gbp/geometry2-release.git', version: 0.34.0-1}, source: {type: git, url: 'https://github.com/ros2/geometry2.git', version: main}, status: developed, status_per_package: {legacy_tf_bridge: {status: end-of-life, status_description: Use tf2_ros directly in Jazzy and Rolling.}}}
+    variants: {release: {packages: [ros_core, ros_base, desktop, desktop_full], tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://github.com/ros2-gbp/variants-release.git', version: 0.12.0-1}, source: {type: git, url: 'https://github.com/ros2/variants.git', version: main}, status: maintained}
+    vendor_lidar_sdk: {release: {packages: [vendor_lidar_driver], tags: {release: 'release/rolling/{package}/{version}'}, url: 'https://github.com/vendor-robotics/vendor_lidar_driver-release.git', version: 1.6.0-1}, status: maintained}
+  type: distribution
+  version: 2
+failed_source_repos:
+  broken_upstream_driver:
+    error: 'HTTP Error 404: Not Found'
+    extra_forbidden: true
+    failed_at: '2026-11-30T23:05:00Z'
+    permanent: true
+    url: https://github.com/example-broken/broken_upstream_driver.git
+    version: main
+  flaky_teleop_repo:
+    error: Command 'git ls-remote' timed out after 60 seconds
+    failed_at: '2026-11-30T23:06:00Z'
+    permanent: false
+    url: https://github.com/example-flaky/flaky_teleop_repo.git
+    version: main
+name: rolling
+release_resources:
+  apriltag_ros:
+    CHANGELOG.rst: null
+    README.md: &id001 '# apriltag_ros
+
+
+      AprilTag 3 fiducial detection node publishing `AprilTagDetectionArray` messages from calibrated camera images.
+
+
+      ## Usage
+
+
+      Launch or compose this package inside your ROS 2 workspace with colcon build and inspect available topics, services, actions, and parameters using standard ros2 CLI tools.
+
+
+      ## Architecture
+
+
+      Designed for modular composition, deterministic lifecycle transitions, and clean interoperability across standard ROS 2 interfaces and message schemas.
+
+      '
+    package.xml: &id002 <?xml version="1.0"?><package format="2"><name>apriltag_ros</name><version>3.3.0</version><description>ROS 2 fiducial marker detector node using AprilTag 3 for high-precision camera pose estimation.</description><maintainer email="rauch.christian@gmail.com">Christian Rauch</maintainer><license>MIT</license><url type="repository">https://gitlab.com/ros-perception/apriltag_ros</url><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>sensor_msgs</depend><depend>geometry_msgs</depend><depend>image_proc</depend><build_depend>apriltag</build_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 3.3.0-1
+  camera_calibration:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id007 <?xml version="1.0"?><package format="2"><name>camera_calibration</name><version>3.2.0</version><description>Monocular and stereo camera calibration tools using checkerboard and ChArUco targets in ROS 2.</description><maintainer email="vincent.rabaud@gmail.com">Vincent Rabaud</maintainer><license>BSD-3-Clause</license><buildtool_depend>ament_python</buildtool_depend><exec_depend>rclpy</exec_depend><exec_depend>sensor_msgs</exec_depend><exec_depend>std_msgs</exec_depend><exec_depend>python3-opencv</exec_depend><export><build_type>ament_python</build_type></export></package>
+    version: 3.2.0-1
+  controller_interface:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id019 <?xml version="1.0"?><package format="2"><name>controller_interface</name><version>4.3.0</version><description>Base classes and plugin interfaces for real-time ros2_control controllers and hardware components.</description><maintainer email="bence.magyar.robotics@gmail.com">Bence Magyar</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>std_msgs</depend><build_depend>realtime_tools</build_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 4.3.0-1
+  desktop:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id025 <?xml version="1.0"?><package format="2"><name>desktop</name><version>0.12.0</version><description>A metapackage to aggregate several packages on top of ros_base including perception and navigation messaging.</description><maintainer email="maintainers@ros.org">ROS Maintainers</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><exec_depend>ros_base</exec_depend><exec_depend>image_proc</exec_depend><exec_depend>nav_msgs</exec_depend><exec_depend>tf2_ros</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 0.12.0-1
+  desktop_full:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id026 <?xml version="1.0"?><package format="2"><name>desktop_full</name><version>0.12.0</version><description>A metapackage to aggregate full desktop navigation and SLAM capabilities on top of desktop for simulation and mobile robots.</description><maintainer email="maintainers@ros.org">ROS Maintainers</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><exec_depend>desktop</exec_depend><exec_depend>nav2_bringup</exec_depend><exec_depend>slam_toolbox</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 0.12.0-1
+  diff_drive_controller:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id020 <?xml version="1.0"?><package format="2"><name>diff_drive_controller</name><version>4.3.0</version><description>Differential drive mobile base controller translating Twist velocity commands into wheel odometry and joint commands.</description><maintainer email="bence.magyar.robotics@gmail.com">Bence Magyar</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><depend>controller_interface</depend><depend>rclcpp</depend><depend>geometry_msgs</depend><depend>nav_msgs</depend><export><build_type>ament_cmake</build_type><controller_interface plugin="${prefix}/diff_drive_plugin.xml"/></export></package>
+    version: 4.3.0-1
+  geometry_msgs:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id003 <?xml version="1.0"?><package format="2"><name>geometry_msgs</name><version>4.4.0</version><description>A package containing messages for common geometric primitives such as points, vectors, poses, twists, and transforms.</description><maintainer email="maintainers@ros.org">ROS Maintainers</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><depend>std_msgs</depend><exec_depend>rosidl_default_runtime</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 4.4.0-1
+  image_proc:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id008 <?xml version="1.0"?><package format="2"><name>image_proc</name><version>3.2.0</version><description>Single image rectification, debayering, and color processing nodes for camera sensor pipelines.</description><maintainer email="vincent.rabaud@gmail.com">Vincent Rabaud</maintainer><license>BSD-3-Clause</license><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>sensor_msgs</depend><build_depend>libopencv-dev</build_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 3.2.0-1
+  legacy_tf_bridge:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id023 <?xml version="1.0"?><package format="2"><name>legacy_tf_bridge</name><version>1.2.0</version><description>Legacy TF compatibility bridge for older transform listeners; superseded by tf2_ros.</description><maintainer email="tfoote@openrobotics.org">Tully Foote</maintainer><license>BSD-3-Clause</license><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>tf2_ros</depend><export><build_type>ament_cmake</build_type><deprecated>Use tf2_ros instead</deprecated></export></package>
+    version: 1.2.0-1
+  nav2_bringup:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id009 <?xml version="1.0"?><package format="2"><name>nav2_bringup</name><version>1.4.0</version><description>Launch files, parameter presets, and simulation bringup configurations for running the full Navigation2 stack.</description><maintainer email="stevenmacenski@gmail.com">Steve Macenski</maintainer><license>Apache-2.0</license><url type="website">https://navigation.ros.org</url><url type="repository">https://github.com/ros-navigation/navigation2</url><buildtool_depend>ament_cmake</buildtool_depend><exec_depend>nav2_bt_navigator</exec_depend><exec_depend>nav2_planner</exec_depend><exec_depend>slam_toolbox</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 1.4.0-1
+  nav2_bt_navigator:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id010 <?xml version="1.0"?><package format="2"><name>nav2_bt_navigator</name><version>1.4.0</version><description>Behavior-tree-based navigation task coordinator implementing NavigateToPose action execution for autonomous mobile robots.</description><maintainer email="stevenmacenski@gmail.com">Steve Macenski</maintainer><license>Apache-2.0</license><url type="website">https://navigation.ros.org</url><url type="repository">https://github.com/ros-navigation/navigation2</url><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>nav2_core</depend><depend>nav2_msgs</depend><exec_depend>behaviortree_cpp_v3</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 1.4.0-1
+  nav2_core:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id011 <?xml version="1.0"?><package format="2"><name>nav2_core</name><version>1.4.0</version><description>Abstract C++ plugin interfaces for Nav2 global planners, local controllers, recoveries, and behavior tree nodes.</description><maintainer email="stevenmacenski@gmail.com">Steve Macenski</maintainer><license>Apache-2.0</license><url type="website">https://navigation.ros.org</url><url type="repository">https://github.com/ros-navigation/navigation2</url><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>nav2_msgs</depend><depend>sensor_msgs</depend><depend>geometry_msgs</depend><depend>tf2_ros</depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 1.4.0-1
+  nav2_msgs:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id012 <?xml version="1.0"?><package format="2"><name>nav2_msgs</name><version>1.4.0</version><description>Navigation2 message, service, and action definitions including NavigateToPose, FollowWaypoints, and ClearEntireCostmap.</description><maintainer email="stevenmacenski@gmail.com">Steve Macenski</maintainer><license>Apache-2.0</license><url type="website">https://navigation.ros.org</url><url type="repository">https://github.com/ros-navigation/navigation2</url><buildtool_depend>ament_cmake</buildtool_depend><depend>std_msgs</depend><depend>geometry_msgs</depend><depend>nav_msgs</depend><exec_depend>rosidl_default_runtime</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 1.4.0-1
+  nav2_planner:
+    CHANGELOG.rst: null
+    README.md: &id013 '# nav2_planner
+
+
+      Global path planner server supporting Nav2 pluginlib planner plugins and dynamic costmap queries.
+
+
+      ## Usage
+
+
+      Launch or compose this package inside your ROS 2 workspace with colcon build and inspect available topics, services, actions, and parameters using standard ros2 CLI tools.
+
+
+      ## Architecture
+
+
+      Designed for modular composition, deterministic lifecycle transitions, and clean interoperability across standard ROS 2 interfaces and message schemas.
+
+      '
+    package.xml: &id014 <?xml version="1.0"?><package format="2"><name>nav2_planner</name><version>1.4.0</version><description>Global path planner server and plugin host computing collision-free trajectories on 2D costmaps for Navigation2.</description><maintainer email="stevenmacenski@gmail.com">Steve Macenski</maintainer><license>Apache-2.0</license><license>BSD-3-Clause</license><url type="website">https://navigation.ros.org</url><url type="repository">https://github.com/ros-navigation/navigation2</url><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>nav2_core</depend><depend>nav2_msgs</depend><depend>nav_msgs</depend><export><build_type>ament_cmake</build_type><nav2_core plugin="${prefix}/global_planner_plugin.xml"/></export></package>
+    version: 1.4.0-1
+  nav_msgs:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id004 <?xml version="1.0"?><package format="2"><name>nav_msgs</name><version>4.4.0</version><description>A package containing navigation messages and services including Odometry, OccupancyGrid maps, Path trajectories, GetMap, and GetPlan.</description><maintainer email="maintainers@ros.org">ROS Maintainers</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><depend>std_msgs</depend><depend>geometry_msgs</depend><exec_depend>rosidl_default_runtime</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 4.4.0-1
+  rclcpp:
+    CHANGELOG.rst: null
+    README.md: &id015 '# rclcpp
+
+
+      ROS 2 C++ Client Library (`rclcpp`) for composing high-performance nodes, executors, timers, and services.
+
+
+      ## Usage
+
+
+      Launch or compose this package inside your ROS 2 workspace with colcon build and inspect available topics, services, actions, and parameters using standard ros2 CLI tools.
+
+
+      ## Architecture
+
+
+      Designed for modular composition, deterministic lifecycle transitions, and clean interoperability across standard ROS 2 interfaces and message schemas.
+
+      '
+    package.xml: &id016 <?xml version="1.0"?><package format="3"><name>rclcpp</name><version>21.2.0</version><description>The ROS client library in C++ providing nodes, publishers, subscribers, timers, services, and actions for ROS 2 applications.</description><maintainer email="rclcpp@ros.org">ROS 2 Core Team</maintainer><author email="william@osrfoundation.org">William Woodall</author><license>Apache-2.0</license><url type="website">https://docs.ros.org/en/rolling/p/rclcpp/</url><buildtool_depend>ament_cmake</buildtool_depend><depend condition="$ROS_VERSION == 2">std_msgs</depend><depend condition="$ROS_VERSION == 1">roscpp_legacy_skip</depend><build_depend>spdlog</build_depend><exec_depend>libyaml-dev</exec_depend><test_depend>ament_lint_auto</test_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 21.2.0-1
+  rclpy:
+    CHANGELOG.rst: null
+    README.md: &id017 '# rclpy
+
+
+      ROS 2 Python Client Library (`rclpy`) enabling rapid prototyping of nodes, services, and actions in Python 3.
+
+
+      ## Usage
+
+
+      Launch or compose this package inside your ROS 2 workspace with colcon build and inspect available topics, services, actions, and parameters using standard ros2 CLI tools.
+
+
+      ## Architecture
+
+
+      Designed for modular composition, deterministic lifecycle transitions, and clean interoperability across standard ROS 2 interfaces and message schemas.
+
+      '
+    package.xml: &id018 <?xml version="1.0"?><package format="3"><name>rclpy</name><version>5.2.0</version><description>Package containing the Python client library for ROS 2 nodes, executors, parameters, and asynchronous actions.</description><maintainer email="rclpy@ros.org">ROS 2 Core Team</maintainer><license>Apache-2.0</license><buildtool_depend>ament_python</buildtool_depend><exec_depend>std_msgs</exec_depend><exec_depend condition="$ROS_PYTHON_VERSION == 3">python3-numpy</exec_depend><exec_depend condition="$ROS_PYTHON_VERSION == 2">python-enum34</exec_depend><exec_depend>python3-yaml</exec_depend><export><build_type>ament_python</build_type></export></package>
+    version: 5.2.0-1
+  ros_base:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id027 <?xml version="1.0"?><package format="2"><name>ros_base</name><version>0.12.0</version><description>A metapackage which extends ros_core and includes other basic non-robot tools like action libraries and dynamic reconfigure.</description><maintainer email="maintainers@ros.org">ROS Maintainers</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><exec_depend>ros_core</exec_depend><exec_depend>geometry_msgs</exec_depend><exec_depend>sensor_msgs</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 0.12.0-1
+  ros_core:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id028 <?xml version="1.0"?><package format="2"><name>ros_core</name><version>0.12.0</version><description>A metapackage to aggregate the packages required to use publish / subscribe, services, launch files, and other core ROS concepts.</description><maintainer email="maintainers@ros.org">ROS Maintainers</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><exec_depend>rclcpp</exec_depend><exec_depend>rclpy</exec_depend><exec_depend>std_msgs</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 0.12.0-1
+  sensor_msgs:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id005 <?xml version="1.0"?><package format="2"><name>sensor_msgs</name><version>4.4.0</version><description>A package defining messages for common robotics sensors including LaserScan, Image cameras, PointCloud2, and IMU measurements.</description><maintainer email="maintainers@ros.org">ROS Maintainers</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><depend>std_msgs</depend><depend>geometry_msgs</depend><exec_depend>rosidl_default_runtime</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 4.4.0-1
+  slam_toolbox:
+    CHANGELOG.rst: '^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+      Changelog for package slam_toolbox
+
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+      2.9.0 (2026-11-15)
+
+      -------------------
+
+      * Improve loop closure scan matching performance for 2D LiDAR
+
+      * Add async pose-graph serialization service improvements
+
+      '
+    README.md: &id021 '# slam_toolbox
+
+
+      Lifelong 2D LiDAR SLAM and pose-graph optimization for ROS 2 robots.
+
+      Supports synchronous, asynchronous, localization, and lifelong mapping modes using LaserScan data.
+
+
+      ## Features
+
+      - Slam Toolbox configuration and tuning parameter #01: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #02: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #03: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #04: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #05: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #06: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #07: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #08: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #09: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #10: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #11: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #12: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #13: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #14: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #15: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #16: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #17: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #18: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #19: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #20: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #21: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #22: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #23: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #24: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #25: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #26: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #27: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #28: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #29: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #30: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #31: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #32: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #33: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #34: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #35: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #36: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #37: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #38: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #39: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #40: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #41: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #42: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #43: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #44: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #45: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #46: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #47: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #48: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #49: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #50: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #51: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #52: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #53: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #54: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #55: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #56: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #57: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #58: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #59: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #60: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #61: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #62: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #63: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #64: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #65: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #66: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #67: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #68: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #69: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #70: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #71: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #72: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #73: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #74: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #75: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #76: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #77: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #78: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #79: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #80: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #81: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #82: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #83: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #84: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #85: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #86: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #87: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #88: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #89: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #90: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #91: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #92: map_update_interval and loop_search_maximum_distance
+
+      - Slam Toolbox configuration and tuning parameter #93: map_update_interval and loop_search_maximum_distance
+
+      Truncated content at 100 of 185 lines'
+    package.xml: &id022 <?xml version="1.0"?><package format="2"><name>slam_toolbox</name><version>2.9.0</version><description>Slam Toolbox provides 2D LiDAR SLAM, pose-graph mapping, localization, and map serialization for ROS 2 mobile robots.</description><maintainer email="stevenmacenski@gmail.com">Steve Macenski</maintainer><author email="stevenmacenski@gmail.com">Steve Macenski</author><author>Alexey Merzlyakov</author><license>LGPL-2.1-only</license><url type="website">https://github.com/SteveMacenski/slam_toolbox</url><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>sensor_msgs</depend><depend>nav_msgs</depend><depend>geometry_msgs</depend><depend>tf2_ros</depend><build_depend>eigen</build_depend><build_depend>suitesparse</build_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 2.9.0-1
+  std_msgs:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id006 <?xml version="1.0"?><package format="2"><name>std_msgs</name><version>4.4.0</version><description>A package containing standard primitive message definitions including headers, strings, booleans, and numeric arrays.</description><maintainer email="maintainers@ros.org">ROS Maintainers</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><build_depend>rosidl_default_generators</build_depend><exec_depend>rosidl_default_runtime</exec_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 4.4.0-1
+  tf2_ros:
+    CHANGELOG.rst: null
+    README.md: null
+    package.xml: &id024 <?xml version="1.0"?><package format="2"><name>tf2_ros</name><version>0.34.0</version><description>ROS 2 bindings for the tf2 coordinate frame transform library with broadcasters, listeners, and buffers.</description><maintainer email="tfoote@openrobotics.org">Tully Foote</maintainer><license>BSD-3-Clause</license><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>geometry_msgs</depend><depend>std_msgs</depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 0.34.0-1
+  vendor_lidar_driver:
+    CHANGELOG.rst: null
+    README.md: '# vendor_lidar_driver
+
+
+      Third-party release-only driver publishing `sensor_msgs/LaserScan` and `PointCloud2` topics over USB/Ethernet.
+
+
+      ## Usage
+
+
+      Launch or compose this package inside your ROS 2 workspace with colcon build and inspect available topics, services, actions, and parameters using standard ros2 CLI tools.
+
+
+      ## Architecture
+
+
+      Designed for modular composition, deterministic lifecycle transitions, and clean interoperability across standard ROS 2 interfaces and message schemas.
+
+      '
+    package.xml: <?xml version="1.0"?><package format="2"><name>vendor_lidar_driver</name><version>1.6.0</version><description>Third-party vendor 2D/3D LiDAR ROS 2 driver packaged from upstream binary/tarball release manifests.</description><maintainer email="support@vendor-lidar.example.com">Vendor Robotics</maintainer><license>Proprietary</license><license>BSD-2-Clause</license><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>sensor_msgs</depend><build_depend>libusb-1.0-dev</build_depend><export><build_type>ament_cmake</build_type></export></package>
+    version: 1.6.0-1
+source_repo_resources:
+  apriltag_ros:
+    _description: ROS 2 wrapper for AprilTag 3 visual fiducial detector
+    _last_commit_time: '2026-11-18T10:00:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 33333333617072696c7461675f726f73aaaaaaaa
+    _stars: 410
+    _tags:
+    - apriltag
+    - fiducial
+    - vision
+    - perception
+    - ros2
+    apriltag_ros:
+      README.md: *id001
+      action_files: []
+      launch_files:
+      - launch/tag_36h11.launch.yml
+      msg_files:
+      - msg/AprilTagDetection.msg
+      - msg/AprilTagDetectionArray.msg
+      package.xml: *id002
+      package_path: ''
+      srv_files: []
+  common_interfaces:
+    _description: Standard ROS 2 messages and services for robotics
+    _last_commit_time: '2026-11-22T09:00:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 33333333636f6d6d6f6e5f696e74657266616365
+    _stars: 510
+    _tags:
+    - messages
+    - interfaces
+    - ros2
+    geometry_msgs:
+      action_files: []
+      launch_files: []
+      msg_files:
+      - msg/PoseStamped.msg
+      - msg/TransformStamped.msg
+      - msg/Twist.msg
+      package.xml: *id003
+      package_path: geometry_msgs
+      srv_files: []
+    nav_msgs:
+      action_files: []
+      launch_files: []
+      msg_files:
+      - msg/OccupancyGrid.msg
+      - msg/Odometry.msg
+      - msg/Path.msg
+      package.xml: *id004
+      package_path: nav_msgs
+      srv_files:
+      - srv/GetMap.srv
+      - srv/GetPlan.srv
+    sensor_msgs:
+      action_files: []
+      launch_files: []
+      msg_files:
+      - msg/Image.msg
+      - msg/Imu.msg
+      - msg/LaserScan.msg
+      - msg/PointCloud2.msg
+      package.xml: *id005
+      package_path: sensor_msgs
+      srv_files:
+      - srv/SetCameraInfo.srv
+    std_msgs:
+      action_files: []
+      launch_files: []
+      msg_files:
+      - msg/Bool.msg
+      - msg/Header.msg
+      - msg/String.msg
+      package.xml: *id006
+      package_path: std_msgs
+      srv_files: []
+  doc_only_perception:
+    _contributing: '# Contributing
+
+
+      Send PRs with unit tests covering vertical angle slice projections.
+
+      '
+    _description: Converts 3D PointCloud2 into 2D LaserScan
+    _last_commit_time: '2026-10-20T07:45:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _readme: '# pointcloud_to_laserscan
+
+
+      Repository-root README for `pointcloud_to_laserscan`, projecting 3D `PointCloud2` clouds into 2D `LaserScan` slices.
+
+
+      ## Usage
+
+
+      Launch or compose this package inside your ROS 2 workspace with colcon build and inspect available topics, services, actions, and parameters using standard ros2 CLI tools.
+
+
+      ## Architecture
+
+
+      Designed for modular composition, deterministic lifecycle transitions, and clean interoperability across standard ROS 2 interfaces and message schemas.
+
+      '
+    _ref: 33333333646f635f6f6e6c795f70657263657074
+    _stars: 310
+    _tags:
+    - lidar
+    - pointcloud
+    - laserscan
+    - ros2
+    pointcloud_to_laserscan:
+      action_files: []
+      launch_files:
+      - launch/sample_pointcloud_to_laserscan_launch.py
+      msg_files: []
+      package.xml: <?xml version="1.0"?><package format="2"><name>pointcloud_to_laserscan</name><version>2.2.0</version><description>Converts a 3D PointCloud2 sensor message into a 2D LaserScan for planar SLAM and costmap navigation.</description><maintainer email="paul@bovbel.com">Paul Bovbel</maintainer><license>BSD-3-Clause</license><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>sensor_msgs</depend><depend>tf2_ros</depend><export><build_type>ament_cmake</build_type></export></package>
+      package_path: ''
+      srv_files: []
+  fmt1_bridge_utils:
+    _description: null
+    _last_commit_time: '2025-05-01T12:00:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 33333333666d74315f6272696467655f7574696c
+    _stars: null
+    _tags: null
+    fmt1_bridge_utils:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: <?xml version="1.0"?><package format="1"><name>fmt1_bridge_utils</name><version>0.6.0</version><description>Format 1 compatibility utility package verifying run_depend migration and Bitbucket URI synthesis.</description><maintainer email="utils@example.org">Bridge Utils Maintainer</maintainer><license>BSD</license><buildtool_depend>catkin</buildtool_depend><build_depend>std_msgs</build_depend><run_depend>std_msgs</run_depend><run_depend>rclcpp</run_depend><test_depend>gtest</test_depend></package>
+      package_path: ''
+      srv_files: []
+  image_pipeline:
+    _description: An image processing pipeline for ROS 2 cameras
+    _last_commit_time: '2026-11-12T16:00:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 33333333696d6167655f706970656c696e65aaaa
+    _stars: 880
+    _tags:
+    - vision
+    - camera
+    - perception
+    - ros2
+    camera_calibration:
+      action_files: []
+      launch_files:
+      - launch/cameracalibrator.launch.py
+      msg_files: []
+      package.xml: *id007
+      package_path: camera_calibration
+      srv_files: []
+    image_proc:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id008
+      package_path: image_proc
+      srv_files: []
+  navigation2:
+    _contributing: '# Contributing to Navigation2
+
+
+      Please follow ROS 2 C++ style guidelines and include unit tests.
+
+      '
+    _description: ROS 2 Navigation Framework and System
+    _last_commit_time: '2026-11-29T18:45:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 333333336e617669676174696f6e32aaaaaaaaaa
+    _stars: 3100
+    _tags:
+    - navigation
+    - nav2
+    - planning
+    - ros2
+    nav2_bringup:
+      action_files: []
+      launch_files:
+      - launch/bringup_launch.py
+      - launch/localization_launch.py
+      - launch/navigation_launch.py
+      msg_files: []
+      package.xml: *id009
+      package_path: nav2_bringup
+      srv_files: []
+    nav2_bt_navigator:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id010
+      package_path: nav2_bt_navigator
+      srv_files: []
+    nav2_core:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id011
+      package_path: nav2_core
+      srv_files: []
+    nav2_msgs:
+      action_files:
+      - action/FollowWaypoints.action
+      - action/NavigateToPose.action
+      launch_files: []
+      msg_files:
+      - msg/Costmap.msg
+      package.xml: *id012
+      package_path: nav2_msgs
+      srv_files:
+      - srv/ClearEntireCostmap.srv
+    nav2_planner:
+      README.md: *id013
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id014
+      package_path: nav2_planner
+      srv_files: []
+  rclcpp:
+    _description: rclcpp (ROS Client Library for C++)
+    _last_commit_time: '2026-11-28T15:30:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 3333333372636c637070aaaaaaaaaaaaaaaaaaaa
+    _stars: 950
+    _tags:
+    - cpp
+    - client-library
+    - ros2
+    rclcpp:
+      README.md: *id015
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id016
+      package_path: rclcpp
+      srv_files: []
+  rclpy:
+    _description: rclpy (ROS Client Library for Python)
+    _last_commit_time: '2026-11-26T11:20:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 3333333372636c7079aaaaaaaaaaaaaaaaaaaaaa
+    _stars: 620
+    _tags:
+    - python
+    - client-library
+    - ros2
+    rclpy:
+      README.md: *id017
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id018
+      package_path: rclpy
+      srv_files: []
+  rolling_experimental:
+    _description: Experimental MPPI navigation controller only available in Rolling
+    _last_commit_time: '2026-11-30T05:00:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 33333333726f6c6c696e675f6578706572696d65
+    _stars: 75
+    _tags:
+    - navigation
+    - mppi
+    - experimental
+    - ros2
+    mppi_experimental_controller:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: <?xml version="1.0"?><package format="2"><name>mppi_experimental_controller</name><version>0.4.0</version><description>Experimental GPU-accelerated MPPI local trajectory controller plugin for Navigation2 in ROS 2 Rolling.</description><maintainer email="stevenmacenski@gmail.com">Steve Macenski</maintainer><license>Apache-2.0</license><buildtool_depend>ament_cmake</buildtool_depend><depend>rclcpp</depend><depend>nav2_core</depend><depend>geometry_msgs</depend><export><build_type>ament_cmake</build_type><nav2_core plugin="${prefix}/mppi_controller_plugin.xml"/></export></package>
+      package_path: ''
+      srv_files: []
+  ros2_control:
+    _description: Generic and simple controls framework for ROS 2
+    _last_commit_time: '2026-11-25T20:00:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 33333333726f73325f636f6e74726f6caaaaaaaa
+    _stars: 1450
+    _tags:
+    - control
+    - hardware
+    - controllers
+    - ros2
+    controller_interface:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id019
+      package_path: controller_interface
+      srv_files: []
+    diff_drive_controller:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id020
+      package_path: diff_drive_controller
+      srv_files: []
+  slam_toolbox:
+    _contributing: '# Contributing to slam_toolbox
+
+
+      Please open pull requests against the rolling branch and run colcon test before submitting.
+
+      '
+    _description: Slam Toolbox for lifelong mapping and localization in potentially massive maps with ROS
+    _last_commit_time: '2026-11-27T14:10:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 33333333736c616d5f746f6f6c626f78aaaaaaaa
+    _stars: 2400
+    _tags:
+    - slam
+    - lidar
+    - mapping
+    - ros2
+    slam_toolbox:
+      CHANGELOG.rst: '^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+        Changelog for package slam_toolbox
+
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+
+        2.9.0 (2026-11-15)
+
+        -------------------
+
+        * Improve loop closure scan matching performance for 2D LiDAR
+
+        * Add async pose-graph serialization service improvements
+
+        '
+      README.md: *id021
+      action_files: []
+      launch_files:
+      - launch/offline_launch.py
+      - launch/online_async_launch.py
+      msg_files: []
+      package.xml: *id022
+      package_path: ''
+      srv_files:
+      - srv/Pause.srv
+      - srv/SaveMap.srv
+      - srv/SerializePoseGraph.srv
+  tf_tools:
+    _description: Set of packages allowing users to maintain coordinate frame transforms over time
+    _last_commit_time: '2026-11-10T11:30:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 3333333374665f746f6f6c73aaaaaaaaaaaaaaaa
+    _stars: 490
+    _tags:
+    - transforms
+    - tf2
+    - ros2
+    legacy_tf_bridge:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id023
+      package_path: legacy_tf_bridge
+      srv_files: []
+    tf2_ros:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id024
+      package_path: tf2_ros
+      srv_files: []
+  variants:
+    _description: ROS 2 metapackage variants (ros_core, ros_base, desktop, desktop_full)
+    _last_commit_time: '2026-10-01T08:00:00Z'
+    _last_update_time: '2026-11-30T23:00:00Z'
+    _ref: 3333333376617269616e7473aaaaaaaaaaaaaaaa
+    _stars: 180
+    _tags:
+    - variants
+    - metapackages
+    - ros2
+    desktop:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id025
+      package_path: desktop
+      srv_files: []
+    desktop_full:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id026
+      package_path: desktop_full
+      srv_files: []
+    ros_base:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id027
+      package_path: ros_base
+      srv_files: []
+    ros_core:
+      action_files: []
+      launch_files: []
+      msg_files: []
+      package.xml: *id028
+      package_path: ros_core
+      srv_files: []
+type: cache
+version: 3
