@@ -65,6 +65,20 @@ SAMPLE_INTERFACES = [
     ("navigation_launch", "launch"),
 ]
 
+SAMPLE_PLUGIN_QUERIES = [
+    ("GlobalPlanner", None),
+    ("", "controller_interface"),
+    ("Dijkstra", None),
+    ("Controller", "nav2_core"),
+]
+
+SAMPLE_SYSDEP_QUERIES = [
+    "eigen",
+    "opencv",
+    "numpy",
+    "robotics-sys-dep",
+]
+
 
 def read_proc_rss_mib(pid: int) -> float | None:
     status_path = Path(f"/proc/{pid}/status")
@@ -135,6 +149,8 @@ async def benchmark_session(port: int, iterations: int) -> tuple[dict[str, dict[
                 "get_package": [],
                 "get_package_dependencies": [],
                 "search_interfaces": [],
+                "search_plugins": [],
+                "search_system_dependencies": [],
             }
 
             for i in range(iterations):
@@ -168,6 +184,26 @@ async def benchmark_session(port: int, iterations: int) -> tuple[dict[str, dict[
                     {"query": iq, "distro": "rolling", "kind": ikind, "limit": 20},
                 )
                 latencies["search_interfaces"].append((time.perf_counter() - t0) * 1000.0)
+
+            for i in range(iterations):
+                pq, pbase = SAMPLE_PLUGIN_QUERIES[i % len(SAMPLE_PLUGIN_QUERIES)]
+                t0 = time.perf_counter()
+                await call_json_tool(
+                    session,
+                    "search_plugins",
+                    {"query": pq, "base_class_type": pbase, "distro": "rolling", "limit": 20},
+                )
+                latencies["search_plugins"].append((time.perf_counter() - t0) * 1000.0)
+
+            for i in range(iterations):
+                sq = SAMPLE_SYSDEP_QUERIES[i % len(SAMPLE_SYSDEP_QUERIES)]
+                t0 = time.perf_counter()
+                await call_json_tool(
+                    session,
+                    "search_system_dependencies",
+                    {"query": sq, "distro": "rolling", "limit": 20},
+                )
+                latencies["search_system_dependencies"].append((time.perf_counter() - t0) * 1000.0)
 
             summary = {k: summarize_latencies(v) for k, v in latencies.items()}
             return summary, top5_results

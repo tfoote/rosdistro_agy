@@ -1,37 +1,29 @@
 #!/usr/bin/env python3
-"""Generate a schema-valid scaled ROS Distro V3 extended cache dataset for benchmarking.
+"""Generate a schema-valid scaled ROS Distro Format 3 JSON + zstd extended cache dataset.
 
 By default generates 1,000 packages per distro across humble, jazzy, and rolling
-(3,000 total packages) into the requested --output-dir.
+(3,000 total packages) compressed with Zstandard (enable_ldm=True, window_log=27)
+into the requested --output-dir.
 """
 
 import argparse
-import gzip
 import json
-import random
-import shutil
-import time
 from pathlib import Path
+import random
+import time
 
 import yaml
+import zstandard
 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "rosdistro_cache_3.schema.json"
+ZSTD_WINDOW_LOG = 27
 
-_BaseSafeDumper = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
-
-class CacheYamlDumper(_BaseSafeDumper):
-    """Matches rosdistro's CacheYamlDumper with YAML &/* aliases for long strings."""
-
-    yaml_alias_min_length = 300
-
-    def __init__(self, *args, **kwargs):
-        kwargs["width"] = 10000
-        kwargs["allow_unicode"] = True
-        super().__init__(*args, **kwargs)
-
-    def ignore_aliases(self, content):
-        return not (isinstance(content, str) and len(content) > self.yaml_alias_min_length)
+def compress_zstd(data_bytes: bytes) -> bytes:
+    params = zstandard.ZstdCompressionParameters.from_level(
+        3, enable_ldm=True, window_log=ZSTD_WINDOW_LOG
+    )
+    return zstandard.ZstdCompressor(compression_params=params).compress(data_bytes)
 
 
 DOMAINS = [
@@ -39,7 +31,7 @@ DOMAINS = [
         "prefix": "slam",
         "tags": ["slam", "lidar", "mapping", "localization", "ros2"],
         "desc": "2D and 3D LiDAR SLAM, scan matching, and pose-graph optimization module",
-        "deps": ["rclcpp", "sensor_msgs", "geometry_msgs", "nav_msgs", "tf2_ros"],
+        "deps": ["rclcpp", "sensor_msgs", "geometry_msgs", "nav_msgs", "tf2_ros", "eigen"],
         "build_type": "ament_cmake",
         "msgs": ["ScanPoseGraph.msg", "SubmapStatus.msg"],
         "srvs": ["SaveSubmap.srv"],
@@ -50,7 +42,7 @@ DOMAINS = [
         "prefix": "nav",
         "tags": ["navigation", "planning", "costmap", "path-planning", "ros2"],
         "desc": "Autonomous mobile robot path planning, costmap recovery, and obstacle avoidance",
-        "deps": ["rclcpp", "nav2_msgs", "nav_msgs", "geometry_msgs", "tf2_ros"],
+        "deps": ["rclcpp", "nav2_msgs", "nav_msgs", "geometry_msgs", "tf2_ros", "behaviortree_cpp_v3"],
         "build_type": "ament_cmake",
         "msgs": ["CostmapDelta.msg"],
         "srvs": ["ComputeGlobalPlan.srv"],
@@ -61,7 +53,7 @@ DOMAINS = [
         "prefix": "vision",
         "tags": ["vision", "perception", "apriltag", "camera", "ros2"],
         "desc": "Camera perception, AprilTag fiducial detection, and calibration utilities",
-        "deps": ["rclcpp", "sensor_msgs", "geometry_msgs", "std_msgs"],
+        "deps": ["rclcpp", "sensor_msgs", "geometry_msgs", "std_msgs", "libopencv-dev"],
         "build_type": "ament_cmake",
         "msgs": ["FiducialDetection.msg"],
         "srvs": ["TriggerCalibration.srv"],
@@ -72,7 +64,7 @@ DOMAINS = [
         "prefix": "lidar",
         "tags": ["lidar", "pointcloud", "laserscan", "driver", "ros2"],
         "desc": "3D pointcloud filtering, voxel downsampling, and PointCloud2 to LaserScan conversion",
-        "deps": ["rclcpp", "sensor_msgs", "geometry_msgs"],
+        "deps": ["rclcpp", "sensor_msgs", "geometry_msgs", "libusb-1.0-dev"],
         "build_type": "ament_cmake",
         "msgs": ["PointCloudStats.msg"],
         "srvs": ["SetScanFilter.srv"],
@@ -94,7 +86,7 @@ DOMAINS = [
         "prefix": "moveit_arm",
         "tags": ["manipulation", "moveit", "kinematics", "arm", "ros2"],
         "desc": "Robotic arm inverse kinematics, grasp planning, and collision-free trajectory execution",
-        "deps": ["rclcpp", "geometry_msgs", "sensor_msgs", "tf2_ros"],
+        "deps": ["rclcpp", "geometry_msgs", "sensor_msgs", "tf2_ros", "eigen"],
         "build_type": "ament_cmake",
         "msgs": ["GraspCandidate.msg"],
         "srvs": ["ComputeIK.srv"],
@@ -105,7 +97,7 @@ DOMAINS = [
         "prefix": "sim_bridge",
         "tags": ["simulation", "gazebo", "physics", "urdf", "ros2"],
         "desc": "Simulation physics bridge, synthetic IMU/camera sensor plugins, and URDF spawner",
-        "deps": ["rclpy", "sensor_msgs", "geometry_msgs", "std_msgs"],
+        "deps": ["rclpy", "sensor_msgs", "geometry_msgs", "std_msgs", "python3-numpy"],
         "build_type": "ament_python",
         "msgs": ["WorldClock.msg"],
         "srvs": ["SpawnEntity.srv"],
@@ -116,7 +108,7 @@ DOMAINS = [
         "prefix": "fleet_diag",
         "tags": ["diagnostics", "telemetry", "fleet", "monitoring", "ros2"],
         "desc": "Robot fleet diagnostics aggregator, health check publisher, and introspection tools",
-        "deps": ["rclpy", "std_msgs"],
+        "deps": ["rclpy", "std_msgs", "python3-numpy"],
         "build_type": "ament_python",
         "msgs": ["FleetHealth.msg"],
         "srvs": ["QueryDiagnostics.srv"],
@@ -150,6 +142,11 @@ def make_config():
             "msg_files": {"enabled": True},
             "srv_files": {"enabled": True},
             "action_files": {"enabled": True},
+            "msg_definitions": {"enabled": True},
+            "srv_definitions": {"enabled": True},
+            "action_definitions": {"enabled": True},
+            "plugin_definitions": {"enabled": True},
+            "launch_summaries": {"enabled": True},
         },
         "source_repo_metadata": {
             "stars": {"enabled": True},
@@ -162,8 +159,162 @@ def make_config():
         "fallback_src_to_doc": True,
         "min_update_delta": 3600,
         "failure_retry_delta": None,
-        "yaml_alias_min_length": 300,
         "limit": None,
+        "rosdep": {
+            "enabled": True,
+            "sources": ["rosdep/base.yaml", "rosdep/python.yaml"],
+            "platforms": "all",
+            "limit": None,
+            "min_update_delta": 86400,
+            "debian_base_url": "https://packages.debian.org",
+            "ubuntu_base_url": "https://packages.ubuntu.com",
+            "pypi_base_url": "https://pypi.org/pypi",
+            "debian_fallback_release": "stable",
+        },
+    }
+
+
+def build_scaled_rosdep(ubuntu_codename: str) -> dict:
+    ts = "2026-12-01T00:00:00+00:00"
+    keys = {
+        "eigen": {
+            "raw": {"ubuntu": ["libeigen3-dev"], "debian": ["libeigen3-dev"]},
+            "resolved": {
+                "ubuntu": {
+                    ubuntu_codename: {
+                        "apt": {
+                            "packages": {
+                                "libeigen3-dev": {
+                                    "description": "lightweight C++ template library for linear algebra",
+                                    "version": "3.4.0-4",
+                                    "url": f"https://packages.ubuntu.com/{ubuntu_codename}/libeigen3-dev",
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        },
+        "libopencv-dev": {
+            "raw": {"ubuntu": ["libopencv-dev"], "debian": ["libopencv-dev"]},
+            "resolved": {
+                "ubuntu": {
+                    ubuntu_codename: {
+                        "apt": {
+                            "packages": {
+                                "libopencv-dev": {
+                                    "description": "development files for opencv",
+                                    "version": "4.6.0",
+                                    "url": f"https://packages.ubuntu.com/{ubuntu_codename}/libopencv-dev",
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        },
+        "python3-numpy": {
+            "raw": {"ubuntu": ["python3-numpy"], "*": {"pip": {"packages": ["numpy"]}}},
+            "resolved": {
+                "ubuntu": {
+                    ubuntu_codename: {
+                        "apt": {
+                            "packages": {
+                                "python3-numpy": {
+                                    "description": "Fast array facility to the Python 3 language",
+                                    "version": "1.26.4",
+                                    "url": f"https://packages.ubuntu.com/{ubuntu_codename}/python3-numpy",
+                                }
+                            }
+                        }
+                    }
+                },
+                "*": {
+                    "*": {
+                        "pip": {
+                            "packages": {
+                                "numpy": {
+                                    "description": "Fundamental package for array computing in Python",
+                                    "version": "1.26.4",
+                                    "url": "https://pypi.org/project/numpy/",
+                                }
+                            }
+                        }
+                    }
+                },
+            },
+        },
+        "behaviortree_cpp_v3": {
+            "raw": {"ubuntu": ["ros-humble-behaviortree-cpp-v3"]},
+            "resolved": {
+                "ubuntu": {
+                    ubuntu_codename: {
+                        "apt": {
+                            "packages": {
+                                "ros-humble-behaviortree-cpp-v3": {
+                                    "description": "BehaviorTree.CPP v3 library for ROS 2 navigation",
+                                    "version": "3.8.6-1",
+                                    "url": f"https://packages.ubuntu.com/{ubuntu_codename}/ros-humble-behaviortree-cpp-v3",
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        },
+        "libusb-1.0-dev": {
+            "raw": {"ubuntu": ["libusb-1.0-0-dev"]},
+            "resolved": {
+                "ubuntu": {
+                    ubuntu_codename: {
+                        "apt": {
+                            "packages": {
+                                "libusb-1.0-0-dev": {
+                                    "description": "userspace USB programming library development files",
+                                    "version": "1.0.27",
+                                    "url": f"https://packages.ubuntu.com/{ubuntu_codename}/libusb-1.0-0-dev",
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        },
+    }
+    for i in range(1, 36):
+        k = f"robotics-sys-dep-{i:03d}"
+        apt_pkg = f"librobotics-sys-{i:03d}-dev"
+        keys[k] = {
+            "raw": {"ubuntu": [apt_pkg], "fedora": [f"robotics-sys-{i:03d}-devel"]},
+            "resolved": {
+                "ubuntu": {
+                    ubuntu_codename: {
+                        "apt": {
+                            "packages": {
+                                apt_pkg: {
+                                    "description": f"Synthetic robotics system dependency library {i:03d}",
+                                    "version": f"1.{i}.0",
+                                    "url": f"https://packages.ubuntu.com/{ubuntu_codename}/{apt_pkg}",
+                                }
+                            }
+                        }
+                    }
+                },
+                "fedora": {
+                    "40": {"dnf": {"packages": {f"robotics-sys-{i:03d}-devel": {}}}}
+                },
+            },
+        }
+    return {
+        "_last_update_time": ts,
+        "sources": [
+            "https://raw.githubusercontent.com/ros/rosdistro/master/rosdep/base.yaml",
+            "https://raw.githubusercontent.com/ros/rosdistro/master/rosdep/python.yaml",
+        ],
+        "provider_state": {
+            f"apt:ubuntu:{ubuntu_codename}": {"last_update_time": ts, "status": "ok"},
+        },
+        "keys": keys,
     }
 
 
@@ -179,10 +330,6 @@ def make_xml(
     plugin_tag: tuple[str, str] | None = None,
 ) -> str:
     dep_tags = "".join(f"<depend>{d}</depend>" for d in deps)
-    dep_comment = (
-        f"<!-- Scaled benchmark fixture manifest for {name} targeting modern ROS 2 ecosystems "
-        f"with deterministic metadata, licenses, dependencies, and optional plugin exports. -->"
-    )
     export_parts = [f"<build_type>{build_type}</build_type>"]
     if deprecated is not None:
         export_parts.append(f"<deprecated>{deprecated}</deprecated>")
@@ -195,7 +342,7 @@ def make_xml(
         f'<maintainer email="{maintainer[1]}">{maintainer[0]}</maintainer>'
         f"<license>{license_id}</license>"
         f"<buildtool_depend>{build_type}</buildtool_depend>"
-        f"{dep_tags}{dep_comment}"
+        f"{dep_tags}"
         f"<export>{''.join(export_parts)}</export>"
         f"</package>"
     )
@@ -259,6 +406,7 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                 break
             pkg_count += 1
             pkg_name = p["name"]
+            pkg_rel_path = "" if single_pkg else pkg_name
             xml_str = make_xml(
                 name=pkg_name,
                 version=p["version"],
@@ -277,29 +425,75 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
             )
             changelog_str = f"{pkg_name} ({p['version']})\n* Release update for {distro}.\n"
 
-            rel_pkg_entry = {
+            rel_pkg_entry: dict = {
+                "version": f"{p['version']}-1",
                 "package.xml": xml_str,
                 "README.md": readme_str,
                 "CHANGELOG.rst": changelog_str,
             }
+            if p.get("truncated"):
+                rel_pkg_entry["_truncation"] = {"README.md": {"kept_lines": 100, "total_lines": 180}}
             if released:
                 release_resources[pkg_name] = rel_pkg_entry
 
+            msgs = [f"msg/{x}" for x in p.get("msgs", [])]
+            srvs = [f"srv/{x}" for x in p.get("srvs", [])]
+            actions = [f"action/{x}" for x in p.get("actions", [])]
+            launches = [f"launch/{x}" for x in p.get("launches", [])]
+
+            msg_defs = {
+                m: f"# Definition for {pkg_name}/{m}\nstd_msgs/Header header\nfloat64 value"
+                for m in msgs
+            }
+            srv_defs = {
+                s: f"# Service {pkg_name}/{s}\nstd_msgs/String request\n---\nbool success"
+                for s in srvs
+            }
+            act_defs = {
+                a: f"# Action {pkg_name}/{a}\ngeometry_msgs/PoseStamped target\n---\nbool ok\n---\nfloat32 progress"
+                for a in actions
+            }
+            launch_sums = {
+                lf: {
+                    "format": "python",
+                    "description": f"Launch {pkg_name} node and parameters.",
+                    "args": [
+                        {"name": "use_sim_time", "default": "false", "description": "Use simulation clock"},
+                    ],
+                    "nodes": [
+                        {"package": pkg_name, "executable": f"{pkg_name}_node", "plugin": None, "name": pkg_name},
+                    ],
+                    "includes": [],
+                }
+                for lf in launches
+            }
+
             src_pkg_entry: dict = {
+                "package_path": pkg_rel_path,
                 "package.xml": xml_str,
                 "README.md": readme_str,
                 "CHANGELOG.rst": changelog_str,
-                "launch_files": [f"launch/{x}" for x in p.get("launches", [])],
-                "msg_files": [f"msg/{x}" for x in p.get("msgs", [])],
-                "srv_files": [f"srv/{x}" for x in p.get("srvs", [])],
-                "action_files": [f"action/{x}" for x in p.get("actions", [])],
+                "launch_files": launches,
+                "msg_files": msgs,
+                "srv_files": srvs,
+                "action_files": actions,
+                "msg_definitions": msg_defs,
+                "srv_definitions": srv_defs,
+                "action_definitions": act_defs,
+                "launch_summaries": launch_sums,
             }
-            pkg_rel_path = "" if single_pkg else pkg_name
-            src_entry[pkg_rel_path] = src_pkg_entry
+            if p.get("plugin_xml"):
+                src_pkg_entry["plugin_definitions"] = p["plugin_xml"]
+            else:
+                src_pkg_entry["plugin_definitions"] = {}
+            if p.get("truncated"):
+                src_pkg_entry["_truncation"] = {"README.md": {"kept_lines": 100, "total_lines": 180}}
+
+            # Strictly canonical package name key per Item #4!
+            src_entry[pkg_name] = src_pkg_entry
 
         source_repo_resources[repo_name] = src_entry
 
-    # 1. Add canonical anchor packages so ROS dependency graphs and realistic queries work at scale
     anchor_repos = [
         (
             "common_interfaces",
@@ -390,7 +584,7 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                     "license": "Apache-2.0",
                     "maintainer": MAINTAINERS[0],
                     "build_type": "ament_cmake",
-                    "deps": ["std_msgs"],
+                    "deps": ["std_msgs", "python3-numpy"],
                 }
             ],
         ),
@@ -509,6 +703,14 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                     "build_type": "ament_cmake",
                     "deps": ["rclcpp", "nav2_core", "nav2_msgs", "nav_msgs"],
                     "plugin_tag": ("nav2_core", "${prefix}/global_planner_plugin.xml"),
+                    "plugin_xml": {
+                        "global_planner_plugin.xml": (
+                            '<?xml version="1.0" ?><library path="nav2_navfn_planner">'
+                            '<class name="nav2_navfn_planner/NavfnPlanner" type="nav2_navfn_planner::NavfnPlanner" '
+                            'base_class_type="nav2_core::GlobalPlanner">'
+                            "<description>Computes Dijkstra/A* paths on 2D costmaps.</description></class></library>"
+                        )
+                    },
                 },
                 {
                     "name": "nav2_bt_navigator",
@@ -517,7 +719,7 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                     "license": "Apache-2.0",
                     "maintainer": MAINTAINERS[1],
                     "build_type": "ament_cmake",
-                    "deps": ["rclcpp", "nav2_msgs", "geometry_msgs"],
+                    "deps": ["rclcpp", "nav2_msgs", "geometry_msgs", "behaviortree_cpp_v3"],
                 },
                 {
                     "name": "nav2_bringup",
@@ -547,9 +749,10 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                     "license": "LGPL-2.1-only",
                     "maintainer": MAINTAINERS[1],
                     "build_type": "ament_cmake",
-                    "deps": ["rclcpp", "sensor_msgs", "geometry_msgs", "nav_msgs", "tf2_ros"],
+                    "deps": ["rclcpp", "sensor_msgs", "geometry_msgs", "nav_msgs", "tf2_ros", "eigen"],
                     "srvs": ["Pause.srv", "SaveMap.srv", "SerializePoseGraph.srv"],
                     "launches": ["online_async_launch.py", "offline_launch.py"],
+                    "truncated": True,
                 }
             ],
         ),
@@ -599,7 +802,7 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                     "license": "BSD-3-Clause",
                     "maintainer": MAINTAINERS[3],
                     "build_type": "ament_cmake",
-                    "deps": ["rclcpp", "sensor_msgs"],
+                    "deps": ["rclcpp", "sensor_msgs", "libopencv-dev"],
                 },
             ],
         ),
@@ -629,6 +832,16 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                     "maintainer": MAINTAINERS[4],
                     "build_type": "ament_cmake",
                     "deps": ["rclcpp", "controller_interface", "geometry_msgs", "nav_msgs", "tf2_ros"],
+                    "plugin_tag": ("controller_interface", "${prefix}/diff_drive_plugin.xml"),
+                    "plugin_xml": {
+                        "diff_drive_plugin.xml": (
+                            '<?xml version="1.0" ?><class_libraries><library path="diff_drive_controller">'
+                            '<class type="diff_drive_controller::DiffDriveController" '
+                            'base_class_type="controller_interface::ControllerInterface">'
+                            "<description>Differential drive wheel controller plugin.</description></class>"
+                            "</library></class_libraries>"
+                        )
+                    },
                 },
             ],
         ),
@@ -658,9 +871,10 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
     for repo_name, url, stars, tags, repo_desc, released, last_commit, pkgs in anchor_repos:
         if pkg_count >= packages_per_distro:
             break
-        add_repo_and_packages(repo_name, url, distro if not is_rolling else "main", pkgs, stars, tags, repo_desc, released, last_commit)
+        add_repo_and_packages(
+            repo_name, url, distro if not is_rolling else "main", pkgs, stars, tags, repo_desc, released, last_commit
+        )
 
-    # 2. Generate synthetic domain repositories (2-3 packages per repo on average) up to packages_per_distro
     repo_idx = 0
     while pkg_count < packages_per_distro:
         repo_idx += 1
@@ -681,9 +895,21 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
             suffix = ["core", "msgs", "ros", "bringup"][j] if n_pkgs > 1 else "pkg"
             pkg_name = f"{dom['prefix']}_suite_{repo_idx:04d}_{suffix}" if n_pkgs > 1 else repo_name
             is_msgs_pkg = j == 1 and n_pkgs > 1
-            pkg_deps = list(dom["deps"])
+            pkg_deps = list(dom["deps"]) + [f"robotics-sys-dep-{((repo_idx + j) % 35) + 1:03d}"]
             if n_pkgs > 1 and j > 1:
                 pkg_deps.append(f"{dom['prefix']}_suite_{repo_idx:04d}_msgs")
+            plugin_xml = None
+            plugin_tag = None
+            if j == 0 and repo_idx % 10 == 0:
+                plugin_tag = ("nav2_core", f"${{prefix}}/{pkg_name}_plugin.xml")
+                plugin_xml = {
+                    f"{pkg_name}_plugin.xml": (
+                        f'<?xml version="1.0" ?><library path="{pkg_name}">'
+                        f'<class name="{pkg_name}::Plugin" type="{pkg_name}::Plugin" '
+                        f'base_class_type="nav2_core::GlobalPlanner">'
+                        f"<description>Synthetic {dom['prefix']} plugin for {pkg_name}.</description></class></library>"
+                    )
+                }
             pkgs.append(
                 {
                     "name": pkg_name,
@@ -698,6 +924,9 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                     "actions": dom["actions"] if is_msgs_pkg and dom["actions"] else [],
                     "launches": dom["launches"] if (j == n_pkgs - 1 and repo_idx % 3 == 0) else [],
                     "deprecated": "Replaced by newer suite" if repo_idx % 25 == 0 and j == 0 else None,
+                    "plugin_tag": plugin_tag,
+                    "plugin_xml": plugin_xml,
+                    "truncated": (repo_idx % 8 == 0 and j == 0),
                 }
             )
 
@@ -718,6 +947,9 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
         "type": "cache",
         "version": 3,
         "name": distro,
+        "distribution_type": "ros2",
+        "distribution_status": "rolling" if is_rolling else "active",
+        "python_version": 3,
         "config": make_config(),
         "distribution_file": {
             "type": "distribution",
@@ -736,12 +968,13 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                 "error": "HTTP Error 404: Not Found",
             }
         },
+        "rosdep_resources": build_scaled_rosdep(ubuntu_codename),
     }
 
     index_entry = {
         "distribution": [f"{distro}/distribution.yaml"],
         "distribution_cache": f"{distro}-cache.yaml.gz",
-        "extended_distribution_cache": f"{distro}-extended-cache.yaml.gz",
+        "extended_distribution_cache": f"{distro}-extended-cache.json.zst",
         "distribution_status": "rolling" if is_rolling else "active",
         "distribution_type": "ros2",
         "python_version": 3,
@@ -750,7 +983,7 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate scaled V3 extended cache benchmark fixtures.")
+    parser = argparse.ArgumentParser(description="Generate scaled Format 3 JSON+zstd benchmark fixtures.")
     parser.add_argument("--output-dir", required=True, help="Directory to write generated fixtures.")
     parser.add_argument("--packages-per-distro", type=int, default=1000, help="Packages per distro (default: 1000).")
     parser.add_argument(
@@ -785,16 +1018,15 @@ def main():
         if validator is not None:
             validator.validate(cache_doc)
         index_distributions[distro] = index_entry
-        yaml_text = yaml.dump(
+        json_bytes = json.dumps(
             cache_doc,
-            Dumper=CacheYamlDumper,
-            sort_keys=False,
-            default_flow_style=False,
-            width=10000,
-        )
-        out_file = out_dir / f"{distro}-extended-cache.yaml.gz"
-        with gzip.open(out_file, "wb", compresslevel=6) as f:
-            f.write(yaml_text.encode("utf-8"))
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+        out_file = out_dir / f"{distro}-extended-cache.json.zst"
+        out_file.write_bytes(compress_zstd(json_bytes))
         pkg_n = sum(
             len([k for k in v.keys() if not k.startswith("_")])
             for v in cache_doc["source_repo_resources"].values()
@@ -803,7 +1035,7 @@ def main():
         print(
             f"Generated {out_file.name}: {pkg_n} pkgs, "
             f"{len(cache_doc['distribution_file']['repositories'])} repos, "
-            f"{out_file.stat().st_size / 1024:.1f} KiB"
+            f"{out_file.stat().st_size / 1024:.1f} KiB (.json {len(json_bytes) / 1024:.1f} KiB)"
         )
 
     index_doc = {
