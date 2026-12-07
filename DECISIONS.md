@@ -1,6 +1,6 @@
 # Master Decision Log
 
-This document records the baseline architectural decisions from the initial `/grill-me` design walkthrough, Milestone 0 contract & harness decisions, autonomous implementation decisions rolled up from both the Python (`python/DECISIONS.md`) and Rust (`rust/DECISIONS.md`) teams, and key cross-implementation divergences for review.
+This document records the baseline architectural decisions from the initial `/grill-me` design walkthrough, Milestone 0 / Phase 0 contract & harness decisions, autonomous implementation decisions rolled up from both the Python (`python/DECISIONS.md`) and Rust (`rust/DECISIONS.md`) teams across v1 and v2 (Format 3 JSON+Zstd, 13 tools / 7 resources / 3 prompts, stateless pagination), and key cross-implementation divergences for review.
 
 ---
 
@@ -37,19 +37,19 @@ This document records the baseline architectural decisions from the initial `/gr
 - **Impact / Reversibility**: Enforced in ingestion pipeline and conformance tests.
 
 ### DEC-BASE-006: Configurable Distribution Scope
-- **Choice**: Configurable via `--distros`, defaulting to active/rolling/prerelease ROS 2 distributions (`distribution_type == "ros2"` and `distribution_status` in `{"active", "rolling", "prerelease"}`) when loading from `index-v4.yaml`, or all `*-extended-cache.yaml(.gz)` files present in `--cache-dir` when no index is used. `--distros all` or explicit CSV overrides allow indexing EOL or ROS 1 distros.
+- **Choice**: Configurable via `--distros`, defaulting to active/rolling/prerelease ROS 2 distributions (`distribution_type == "ros2"` and `distribution_status` in `{"active", "rolling", "prerelease"}`) when loading from `index-v4.yaml`, or all `*-extended-cache.json(.zst)` (originally `.yaml(.gz)`) files present in `--cache-dir` when no index is used. `--distros all` or explicit CSV overrides allow indexing EOL or ROS 1 distros.
 - **Alternatives Considered**: Always index all ~15+ historical distros; strictly drop EOL/ROS 1 support entirely.
 - **Rationale**: Keeps RAM lean and agent search focused on supported ROS 2 distros by default without locking out historical queries.
 - **Impact / Reversibility**: Runtime CLI flag.
 
-### DEC-BASE-007: Rich BM25 Full-Text + ROS-Aware Ranking (No ML Weights in v1)
-- **Choice**: Multi-field BM25 full-text search with `snake_case`/`kebab-case`/`CamelCase` identifier tokenization and ROS-aware quality ranking (`released`, `dependants_count`, `_stars`, `_last_commit_time`, `core_tier`, deprecation penalty), plus structured filter, dependency graph, and interface search tools. No ML embedding weights in v1, behind a clean search abstraction for optional future hybrid RRF.
-- **Alternatives Considered**: Hybrid BM25 + local ONNX embeddings in v1; simple substring filtering only.
+### DEC-BASE-007: Rich BM25 Full-Text + ROS-Aware Ranking (No ML Weights in v1/v2)
+- **Choice**: Multi-field BM25 full-text search with `snake_case`/`kebab-case`/`CamelCase`/`::` identifier tokenization and ROS-aware quality ranking (`released`, `dependants_count`, `_stars`, `_last_commit_time`, `core_tier`, deprecation penalty), plus structured filter, dependency graph, interface, pluginlib, and system-dependency tools. No ML embedding weights, behind a clean search abstraction for optional future hybrid RRF.
+- **Alternatives Considered**: Hybrid BM25 + local ONNX embeddings upfront; simple substring filtering only.
 - **Rationale**: Delivers fast, offline, reproducible agent discovery with low footprint while staying extensible.
 - **Impact / Reversibility**: Search scoring module can be tuned or extended independently.
 
 ### DEC-BASE-008: MCP Surface & Minimal Ops Endpoints
-- **Choice**: Expose 9 progressive-disclosure MCP Tools (primary), 5 MCP Resources, and 2 MCP Prompts, plus minimal HTTP ops routes (`GET /healthz`, `GET /readyz`). Do not expose a parallel REST API.
+- **Choice**: Expose progressive-disclosure MCP Tools (originally 9; expanded to 13 in `DEC-M0-006`), MCP Resources (originally 5; expanded to 7), and MCP Prompts (originally 2; expanded to 3), plus minimal HTTP ops routes (`GET /healthz`, `GET /readyz`). Do not expose a parallel REST API.
 - **Alternatives Considered**: MCP Tools only; MCP + parallel `/api/v1/...` REST JSON API.
 - **Rationale**: Tools work universally across all MCP clients while Resources/Prompts enrich capable clients without maintaining a duplicate REST surface.
 - **Impact / Reversibility**: Pinned in `shared/mcp_contract.md`.
@@ -62,50 +62,50 @@ This document records the baseline architectural decisions from the initial `/gr
 
 ---
 
-## Milestone 0 Contract & Harness Decisions
+## Milestone 0 & Phase 0 Contract / Harness Decisions
 
 ### DEC-M0-001: Cache Directory Deduplication & Validate-Only File Handling
-- **Choice**: In `--cache-dir` discovery mode, deduplicate `<distro>-extended-cache.yaml` and `<distro>-extended-cache.yaml.gz` per distro name, preferring uncompressed `.yaml` if both exist (matching `rosdistro._find_local_cache_file`). In `--validate-only` mode, also accept optional positional file paths (or scan `--cache-dir` for `*-extended-cache.yaml(.gz)`).
-- **Alternatives Considered**: Failing on duplicate `.yaml` + `.yaml.gz` for the same distro; rejecting positional file arguments.
-- **Rationale**: `rosdistro_build_cache --extended` writes both `.yaml` and `.yaml.gz` side-by-side in the same output directory, so both implementations must handle co-located pairs cleanly without duplicate distro errors.
+- **Choice**: In `--cache-dir` discovery mode, deduplicate `<distro>-extended-cache.json` and `<distro>-extended-cache.json.zst` (originally `.yaml`/`.yaml.gz`) per distro name, preferring uncompressed `.json` if both exist (matching `rosdistro._find_local_cache_file`). In `--validate-only` mode, also accept optional positional file paths (or scan `--cache-dir`).
+- **Alternatives Considered**: Failing on duplicate uncompressed + compressed pairs for the same distro; rejecting positional file arguments.
+- **Rationale**: `rosdistro_build_cache --extended` writes uncompressed and compressed caches side-by-side in the same output directory, so both implementations must handle co-located pairs cleanly without duplicate distro errors.
 - **Impact / Reversibility**: Specified in `shared/mcp_contract.md`.
 
-### DEC-M0-002: Condition Context & Dependency Partitioning Without `rosdep`
+### DEC-M0-002: Condition Context & Dependency Partitioning Without External `rosdep` Fetches
 - **Choice**: Evaluate REP-149 `package.xml` format 3 `condition="..."` attributes using `ROS_DISTRO=<distro>`, `ROS_VERSION=("1" if distribution_type=="ros1" else "2")`, and `ROS_PYTHON_VERSION=str(python_version or 3)`. Partition dependencies into `ros` (present as a package name in that distro) vs. `system` (absent from that distro).
-- **Alternatives Considered**: Ignoring `condition` attributes; fetching `rosdep` YAML to distinguish unknown ROS packages from system deps.
-- **Rationale**: Matches `rosdistro.get_package_condition_context()` and stays 100% self-contained to the V3 cache + `index-v4.yaml` metadata.
+- **Alternatives Considered**: Ignoring `condition` attributes; fetching live `rosdep` YAML externally to distinguish unknown ROS packages from system deps.
+- **Rationale**: Matches `rosdistro.get_package_condition_context()` and stays 100% self-contained to the Format 3 cache + `index-v4.yaml` metadata (now augmented with cached `rosdep_resources` inside Format 3 caches).
 - **Impact / Reversibility**: Recorded in `shared/mcp_contract.md` and `shared/fixtures/golden_expected.json`.
 
 ### DEC-M0-003: Tool Error Semantics & JSON Payload Consistency
-- **Choice**: All 9 MCP tools return serialized JSON text on success and an MCP tool error (`isError: true`) when a requested `distro`, `package`, `repo`, or enum/range argument (`direction`, `depth`, `kind`, `limit`) is invalid or missing (except `compare_package_distros`, which only errors if the package does not exist in *any* loaded distro).
-- **Alternatives Considered**: Returning `{"error": ...}` with `isError: false`; throwing JSON-RPC protocol errors `-32602` for unknown package names.
+- **Choice**: All MCP tools return serialized JSON text on success and an MCP tool error (`isError: true`) when a requested `distro`, `package`, `repo`, interface `path`, rosdep `key`, or enum/range/pagination argument (`direction`, `depth`, `kind`, `limit`, `offset`, `dependants_limit`, `dependants_offset`) is invalid or missing (except `compare_package_distros`, which only errors if the package does not exist in *any* loaded distro).
+- **Alternatives Considered**: Returning `{"error": ...}` with `isError: false`; throwing JSON-RPC protocol errors `-32602` for unknown entity names.
 - **Rationale**: Returning MCP `CallToolResult` with `isError: true` is standard across both Python `MCPServer` and Rust `rmcp`, enabling LLM agents to self-correct on typos cleanly.
 - **Impact / Reversibility**: Verified by `shared/conformance/run_conformance.py`.
 
 ### DEC-M0-004: Mock HTTP Server State Restoration Between Reload Conformance Subtests (`4A` → `4B`)
-- **Choice**: Restore `rolling-extended-cache.yaml.gz` on `MockDistroHttpServer` (with `etag="v1-restored"` and the original valid fixture bytes) immediately after reload subtest `4A` tears down its server and before subtest `4B` starts a fresh server with `--distros all`.
+- **Choice**: Restore the valid `rolling` cache on `MockDistroHttpServer` (with `etag="v1-restored"` and the original valid fixture bytes) immediately after reload subtest `4A` tears down its server and before subtest `4B` starts a fresh server with `--distros all`.
 - **Alternatives Considered**: Spinning up a second independent `MockDistroHttpServer` instance for `4B`; ignoring corrupt caches on startup in `4B` (unacceptable — violates `DEC-BASE-005`).
-- **Rationale**: Subtest `4A` intentionally overwrites `rolling-extended-cache.yaml.gz` on the shared mock HTTP server with `invalid/missing_config.yaml` to verify that a running server rejects corrupt hot reloads while keeping its last known-good snapshot live. Without restoring the valid fixture before `4B`, any compliant server starting fresh in `4B` correctly failed fast on the leftover corrupt payload. Restoring the mock server state fixes a genuine harness bug without weakening any contract assertion.
-- **Impact / Reversibility**: 8-line fix in `shared/conformance/run_conformance.py` (`suite_index_and_hot_reload`).
+- **Rationale**: Subtest `4A` intentionally overwrites the `rolling` cache on the shared mock HTTP server with an invalid fixture to verify that a running server rejects corrupt hot reloads while keeping its last known-good snapshot live. Without restoring the valid fixture before `4B`, any compliant server starting fresh in `4B` correctly failed fast on the leftover corrupt payload.
+- **Impact / Reversibility**: Fixed in `shared/conformance/run_conformance.py` (`suite_index_and_hot_reload`).
 
 ### DEC-M0-005: Stateless Offset Pagination Across List-Returning MCP Tools
-- **Choice**: Add `offset: int = 0` (`>= 0`), `has_more: bool`, `next_offset: int | null`, and echoed `offset`/`limit` fields to `search_packages`, `search_repos`, `search_interfaces` (also defaulting `query: str = ""` to allow enumerating all interfaces), and `get_package_dependencies` (`limit: int = 100` in `1..=500`, `offset: int = 0`, plus `forward.total_ros`/`has_more`/`next_offset` and `reverse.total_dependants`/`has_more`/`next_offset`). Enforce deterministic tie-breaking (`(score DESC, name ASC)` for packages/repos, `(score DESC, package ASC, kind ASC, path ASC)` for interfaces, `(depth ASC, name ASC)` for dependencies) and score/fetch full candidate sets before slicing so pages never duplicate or drop items.
-- **Alternatives Considered**: Raising `limit` cap arbitrarily (risks blowing up LLM agent context windows on 2,000+ package distros or `std_msgs` dependants); stateful opaque server-side cursors (breaks stateless Streamable HTTP horizontal scaling).
-- **Rationale**: Offset pagination with explicit `total_matches`/`has_more`/`next_offset` stays 100% stateless across HTTP replicas, preserves compact per-call context budgets, and lets agents enumerate every package, repo, interface, or dependant cleanly across calls.
-- **Impact / Reversibility**: Backward-compatible additions in `shared/mcp_contract.md`, `shared/conformance/run_conformance.py`, `python/`, and `rust/`.
+- **Choice**: Add `offset: int = 0` (`>= 0`), `has_more: bool`, `next_offset: int | null`, and echoed `offset`/`limit` fields to `search_packages`, `search_repos`, `search_interfaces` (also defaulting `query: str = ""` to allow enumerating all interfaces), `search_plugins`, `search_system_dependencies`, `get_system_dependency` (`dependants_limit`/`dependants_offset`), and `get_package_dependencies` (`limit: int = 100` in `1..=500`, `offset: int = 0`, plus `forward.total_ros`/`has_more`/`next_offset` and `reverse.total_dependants`/`has_more`/`next_offset`). Enforce deterministic tie-breaking and score/fetch full candidate sets before slicing so pages never duplicate or drop items.
+- **Alternatives Considered**: Raising `limit` cap arbitrarily (risks blowing up LLM agent context windows on 2,000+ package distros or `std_msgs` dependants); stateful opaque server-side cursor tokens (breaks stateless Streamable HTTP horizontal scaling).
+- **Rationale**: Offset pagination with explicit `total_matches`/`has_more`/`next_offset` stays 100% stateless across HTTP replicas, preserves compact per-call context budgets, cuts tail latency on high-fan-out dependency graphs, and lets agents enumerate every entity cleanly across calls.
+- **Impact / Reversibility**: Verified end-to-end across both Python and Rust in `shared/conformance/run_conformance.py`.
 
 ### DEC-M0-006: Clean-Break Switch to Format 3 JSON + Zstd (`window_log=27`) and Expanded 13-Tool / 7-Resource / 3-Prompt Contract
 - **Choice**: Adopt the hardened `ros-infrastructure/rosdistro` `extended_cache_refactor` Format 3 schema (`b401eeccb388833031ae65a58038a50f0b45d828`) cleanly with JSON + Zstd (`enable_ldm=True`, `window_log=27`) and drop all Format 3 YAML backward compatibility (`*-extended-cache.yaml(.gz)`), legacy in-body `"Truncated content at N of M lines"` regex parsing, and legacy `""` package-key / missing-`package_path` shims. Keep `index-v4.yaml` as YAML (derived rules map `*-cache.yaml.gz` -> `*-extended-cache.json.zst` and `*-cache.yaml` -> `*-extended-cache.json`). Expand the canonical MCP contract (`shared/mcp_contract.md`) from 9 tools / 5 resources / 2 prompts to **13 tools** (adding `get_interface_details`, `search_plugins`, `search_system_dependencies`, `get_system_dependency`, and upgrading existing tools with `msg_definitions`/`srv_definitions`/`action_definitions`, `launch_summaries`, `plugin_definitions`, structured `_truncation`, canonical `source_package_resources`, and self-describing `distribution_type`/`distribution_status`/`python_version`), **7 resources** (adding `interface` and `system_dep` templates), and **3 prompts** (adding `compose_ros_application` and updating `find_existing_ros_packages`), plus updated BM25 indexing and conformance/benchmark suites (`shared/fixtures/`, `shared/conformance/`).
 - **Alternatives Considered**: Maintaining dual Format 3 YAML + JSON parsers, `"Truncated content at N of M lines"` fallback regexes, and `""` package-key normalization shims alongside the refactored schema.
-- **Rationale**: Format 3 has not shipped to production yet (`rosdistro#209`), so a clean break removes parser divergence, zstd frame-size bugs (`window_log=27` / 128 MiB window), YAML float/int rosdep key coercion issues, and duplicate validation branches before parallel Python and Rust implementation teams diverge.
-- **Impact / Reversibility**: Breaking change to Format 3 fixtures and the Phase 0 MCP contract in `shared/`; Python (`python/`) and Rust (`rust/`) servers will be updated in subsequent phases to match `shared/mcp_contract.md` and pass `shared/conformance/run_conformance.py`.
+- **Rationale**: Format 3 has not shipped to production yet (`rosdistro#209`), so a clean break removes parser divergence, zstd frame-size bugs (`window_log=27` / 128 MiB window), YAML float/int rosdep key coercion issues, and duplicate validation branches.
+- **Impact / Reversibility**: Fully implemented in both `python/` and `rust/`; both pass 5/5 black-box v2 conformance suites.
 
 ---
 
 ## Python Team Decisions (Rolled Up from `python/DECISIONS.md`)
 
 ### DEC-PY-001: Official `mcp` SDK 2.x (`MCPServer`) Instead of Legacy `FastMCP` (`mcp<2`)
-- **Choice**: Build on `mcp==2.3.0`'s `MCPServer` (`from mcp.server.mcpserver import MCPServer`), registering all 9 tools with `structured_output=False` returning compact JSON `TextContent`, raising `ToolError` for MCP `isError=True`, raising `ResourceNotFoundError` for missing resources/docs, mounting `/healthz` and `/readyz` via `mcp.custom_route(...)`, and serving stateless Streamable HTTP via `mcp.streamable_http_app(streamable_http_path="/mcp", json_response=True, stateless_http=True)`.
+- **Choice**: Build on `mcp==2.3.0`'s `MCPServer` (`from mcp.server.mcpserver import MCPServer`), registering all tools (9 in v1; 13 in v2) with `structured_output=False` returning compact JSON `TextContent`, raising `ToolError` for MCP `isError=True`, raising `ResourceNotFoundError` for missing resources/docs, mounting `/healthz` and `/readyz` via `mcp.custom_route(...)`, and serving stateless Streamable HTTP via `mcp.streamable_http_app(streamable_http_path="/mcp", json_response=True, stateless_http=True)`.
 - **Alternatives Considered**: Pinning `mcp<2` to use legacy `FastMCP`; manually wiring `mcp.server.lowlevel.Server` handlers and JSON Schemas by hand.
 - **Rationale**: `mcp 2.3.0` is the current PyPI SDK (and matches the conformance harness client). `MCPServer` gives native stateless Streamable HTTP, `stdio`, Pydantic argument schema generation, and clean `ToolError -> CallToolResult(is_error=True)` wire serialization without pinning deprecated v1 APIs.
 - **Impact / Reversibility**: Contained in `python/src/rosdistro_mcp/server.py`; cleanly maintainable across `mcp` 2.x releases.
@@ -114,17 +114,17 @@ This document records the baseline architectural decisions from the initial `/gr
 - **Choice**: Compile ingested distributions into a single self-contained SQLite + FTS5 database (`index.<gen>.db` at runtime, or `--prebuilt-path` during `--prebuild`). Separate large documentation blobs (`readme`, `changelog`, `contributing`) into a dedicated `package_docs` table so `search_packages` and `get_package` never touch large doc pages. Build atomically via temp file (`PRAGMA synchronous = OFF`, `PRAGMA journal_mode = MEMORY`), finalize with `PRAGMA optimize` and `PRAGMA journal_mode = DELETE`, rename via `os.replace`, and serve read-only using `file:...?mode=ro&immutable=1` with `threading.local()` connections and 64 MiB `mmap_size`. For `--prebuilt-path`: if the target already exists as a directory, write/read `<dir>/index.db`; otherwise write/read a single SQLite file directly at `<target>`.
 - **Alternatives Considered**: Always writing a directory containing `index.db` + sidecar JSON; leaving SQLite in WAL mode during read-only serving; keeping an all-in-memory Python dict + custom BM25 index.
 - **Rationale**: `mode=ro&immutable=1` eliminates `-wal`/`-shm` sidecar files and lock contention across concurrent requests, minimizes Python heap RSS by letting the OS page cache back the read-only DB, delivers fast `--prebuilt-path` startup, and handles both file paths (e.g. `index.db` or conformance `index_artifact`) and directory paths transparently.
-- **Impact / Reversibility**: Isolated inside `python/src/rosdistro_mcp/storage.py` behind the `SearchBackend` protocol.
+- **Impact / Reversibility**: Isolated inside `python/src/rosdistro_mcp/storage.py` behind the `SearchBackend` protocol (extended to schema v2 in `DEC-PY-012`).
 
 ### DEC-PY-003: Pre-Tokenized Identifier Columns + Safe Quoted AND-First / OR-Fallback FTS5 Queries
-- **Choice**: Pre-tokenize all indexed text into space-separated normalized tokens that split `snake_case`, `kebab-case`, `/`, `.`, `CamelCase`, and letter/digit boundaries while retaining whole lowercase tokens and alphabetic prefixes before trailing digits (`PointCloud2` → `pointcloud2 pointcloud point cloud 2`). Index into three FTS5 virtual tables (`packages_fts`, `repos_fts`, `interfaces_fts`) using `tokenize='porter unicode61'`. At query time, sanitize arbitrary user strings into double-quoted FTS5 terms grouped per query word (with prefix `*` on tokens >= 4 chars), run an AND-across-groups query first, and automatically fall back to OR if AND returns zero rows.
+- **Choice**: Pre-tokenize all indexed text into space-separated normalized tokens that split `snake_case`, `kebab-case`, `/`, `.`, `::`, `CamelCase`, and letter/digit boundaries while retaining whole lowercase tokens and alphabetic prefixes before trailing digits (`PointCloud2` → `pointcloud2 pointcloud point cloud 2`). Index into FTS5 virtual tables (`packages_fts`, `repos_fts`, `interfaces_fts`, plus `plugins_fts` and `rosdeps_fts` in v2) using `tokenize='porter unicode61'`. At query time, sanitize arbitrary user strings into double-quoted FTS5 terms grouped per query word (with prefix `*` on tokens >= 4 chars), run an AND-across-groups query first, and automatically fall back to OR if AND returns zero rows.
 - **Alternatives Considered**: Forwarding raw query text to FTS5 `MATCH`; always running pure OR queries; compiling a custom C FTS5 tokenizer extension.
 - **Rationale**: Completely prevents FTS5 syntax errors on arbitrary LLM queries (`c++`, `-flag`, `std_msgs/Header`, quotes, colons), maximizes precision on multi-term identifier queries (`PointCloud2 LaserScan`, `lidar slam`, `behavior tree navigation`) while preserving recall on broad queries via OR fallback, and requires zero custom C extensions.
 - **Impact / Reversibility**: Isolated in `python/src/rosdistro_mcp/tokenizer.py` and `python/src/rosdistro_mcp/storage.py`.
 
 ### DEC-PY-004: Pluggable `SearchScorer` Protocol with Deterministic Snapshot-Relative Recency Decay
 - **Choice**: Define `SearchScorer` and `SearchBackend` protocols (`python/src/rosdistro_mcp/scoring.py`) so future local-embedding / hybrid-RRF scorers can plug in without altering MCP tools or storage schemas. `RosQualityScorer` combines weighted FTS5 `bm25(...)` with exact-name, name-token-overlap, and tag boosts, multiplied by ROS quality signals (`released`, `log1p(dependants_count)`, `log1p(stars)`, `core_tier`, and commit recency `1 / (1 + days_old / 180)`), applying a `0.35x` multiplier for `is_deprecated == True`. Anchor recency calculation to the snapshot's deterministic `reference_time` (`max(last_commit_time)` across repos, or `built_at`) rather than wall-clock time.
-- **Alternatives Considered**: Anchoring recency to `datetime.now(UTC)`; pure BM25 without ROS quality signals; shipping ONNX embedding weights in v1.
+- **Alternatives Considered**: Anchoring recency to `datetime.now(UTC)`; pure BM25 without ROS quality signals; shipping ONNX embedding weights upfront.
 - **Rationale**: Snapshot-relative `reference_time` ensures deterministic, reproducible search rankings on offline fixtures and archived caches (even those dated in the past or future), while strongly favoring active, released, well-adopted ROS packages over deprecated or noisy packages.
 - **Impact / Reversibility**: Tuning weights or swapping scorers requires editing only `python/src/rosdistro_mcp/scoring.py`.
 
@@ -135,15 +135,15 @@ This document records the baseline architectural decisions from the initial `/gr
 - **Impact / Reversibility**: Contained in `python/src/rosdistro_mcp/loader.py` and `python/src/rosdistro_mcp/state.py`.
 
 ### DEC-PY-006: Standalone `--cache-dir` Distro Type Inference Without Reading `index-v4.yaml`
-- **Choice**: Honor contract §1.2 strictly by ignoring `index-v4.yaml` during `--cache-dir` discovery. When `distribution_type` and `python_version` are not supplied by an index, infer `distribution_type = "ros1"` if the distro name is in the closed historical ROS 1 set (`boxturtle` .. `noetic`), else `"ros2"`, infer `python_version = 2` for pre-Noetic ROS 1 distros (else `3`), and set `distribution_status = "rolling"` for `rolling` (else `None`).
+- **Choice**: Honor contract §1.2 strictly by ignoring `index-v4.yaml` during `--cache-dir` discovery. When `distribution_type` and `python_version` are not supplied by the cache JSON or an index, infer `distribution_type = "ros1"` if the distro name is in the closed historical ROS 1 set (`boxturtle` .. `noetic`), else `"ros2"`, infer `python_version = 2` for pre-Noetic ROS 1 distros (else `3`), and set `distribution_status = "rolling"` for `rolling` (else `None`).
 - **Alternatives Considered**: Opportunistically reading a sibling `index-v4.yaml` inside `--cache-dir`; assuming all `--cache-dir` caches are ROS 2.
-- **Rationale**: Because ROS 1 is end-of-life with a finite set of distro names, this preserves exact REP-149 `ROS_VERSION`/`ROS_PYTHON_VERSION` condition evaluation and ROS 1 `/api/<pkg>/html/` vs. ROS 2 `/p/<pkg>/` `docs_uri` synthesis in standalone `--cache-dir` mode without violating §1.2.
-- **Impact / Reversibility**: Single helper in `python/src/rosdistro_mcp/config.py`; obviated if upstream V3 caches adopt self-describing distro metadata (see `V3_CACHE_WISHLIST.md`).
+- **Rationale**: Preserves exact REP-149 `ROS_VERSION`/`ROS_PYTHON_VERSION` condition evaluation and ROS 1 `/api/<pkg>/html/` vs. ROS 2 `/p/<pkg>/` `docs_uri` synthesis even if a Format 3 cache omits the optional top-level metadata fields.
+- **Impact / Reversibility**: Fallback in `python/src/rosdistro_mcp/config.py`; superseded whenever Format 3 caches include self-describing metadata (`DEC-PY-014`).
 
-### DEC-PY-007: General `distribution_file` Array Merging, Parsed `<name>` Canonicalization, and `failed_source_repos`-Only Repos
-- **Choice**: Support `distribution_file` as either an object or an array of objects (matching `rosdistro_cache_3.schema.json`), derive each package's canonical name from `package.xml` `<name>` rather than the `source_repo_resources` dictionary key (which can be `""` for root packages), and synthesize `RepoRecord` entries for repositories that appear solely in `failed_source_repos`.
-- **Alternatives Considered**: Assuming `distribution_file` is always a single object; keying packages strictly by `source_repo_resources` dict key.
-- **Rationale**: Handles real multi-file ROS distributions, root-keyed `source_repo_resources` entries (such as the conformance hot-reload fixture), and failed-only repo lookups cleanly.
+### DEC-PY-007: General `distribution_file` Array Merging and `failed_source_repos`-Only Repos
+- **Choice**: Support `distribution_file` as either an object or an array of objects (matching `rosdistro_cache_3.schema.json`) and synthesize `RepoRecord` entries for repositories that appear solely in `failed_source_repos`. *(In v1, this decision also included `""`-key canonicalization from `package.xml`, which is superseded by canonical schema keys in `DEC-M0-006`.)*
+- **Alternatives Considered**: Assuming `distribution_file` is always a single object; omitting repos that appear only in `failed_source_repos`.
+- **Rationale**: Handles real multi-file ROS distributions and failed-only repo lookups cleanly.
 - **Impact / Reversibility**: Purely additive handling in `python/src/rosdistro_mcp/ingestion.py`.
 
 ### DEC-PY-008: Strict `stderr`-Only Logging Re-Applied Post-`MCPServer` Init & Uvicorn Access Log Disabled
@@ -153,20 +153,56 @@ This document records the baseline architectural decisions from the initial `/gr
 - **Impact / Reversibility**: Trivial configuration in `python/src/rosdistro_mcp/server.py` and `python/src/rosdistro_mcp/cli.py`.
 
 ### DEC-PY-009: Per-Package `package.xml` Resilience Inside Strictly Schema-Validated Caches
-- **Choice**: Fail fast on any Draft 2020-12 JSON Schema, gzip, or YAML error, while logging a warning to `stderr` and skipping an individual package if its embedded `package.xml` string raises `catkin_pkg.package.InvalidPackage`.
+- **Choice**: Fail fast on any Draft 2020-12 JSON Schema, zstd, or JSON error, while logging a warning to `stderr` and skipping an individual package if its embedded `package.xml` string raises `catkin_pkg.package.InvalidPackage`.
 - **Alternatives Considered**: Aborting ingestion of an entire distribution if a single upstream package has a malformed `package.xml` (e.g. non-compliant email string).
-- **Rationale**: Preserves strict V3 cache contract enforcement while matching `rosdistro`/`rosindex` resilience to occasional upstream `package.xml` metadata typos in live distributions.
+- **Rationale**: Preserves strict Format 3 cache contract enforcement while matching `rosdistro`/`rosindex` resilience to occasional upstream `package.xml` metadata typos in live distributions.
 - **Impact / Reversibility**: Isolated `try/except InvalidPackage` guard in `python/src/rosdistro_mcp/ingestion.py`.
+
+### DEC-PY-010: Full-Set Scoring Prior to Stateless Offset Slicing & Lazy Page Materialization
+- **Choice**: Score and deterministically sort all matching candidates for a distro (`search_packages`, `search_repos`, `search_interfaces`, `search_plugins`, `search_system_dependencies`) or full BFS graph (`get_package_dependencies`) before applying `[offset : offset + limit]` slicing, without any premature SQLite/FTS5 `LIMIT` cap, and materialize JSON response payloads only for the returned slice.
+- **Alternatives Considered**: Pushing a capped SQL `LIMIT` into FTS5 queries; stateful server-side cursor tokens.
+- **Rationale**: Keeps the HTTP transport 100% stateless, guarantees exact `total_matches` / `total_ros` / `total_dependants`, ensures zero duplicates or gaps when paging through deep offsets (`0..100`, `100..200`, `300+`), and preserves low per-query latency via lazy JSON deserialization on non-page rows.
+- **Impact / Reversibility**: Contained in `python/src/rosdistro_mcp/storage.py`.
+
+### DEC-PY-011: Dual-Path Zstandard Decompression (`compression.zstd` on Python 3.14+ / `zstandard` on < 3.14) with 128+ MiB Window Limit
+- **Choice**: Prefer Python 3.14+ stdlib `compression.zstd` (`window_log_max=27`), falling back to `zstandard` (`max_window_size = 1 << 28` via `stream_reader`) on Python 3.11–3.13 (`zstandard>=0.22.0; python_version < '3.14'`). Strictly reject gzip magic bytes (`\x1f\x8b`) and `.yaml`/`.yaml.gz` Format 3 caches while retaining `PyYAML` `CSafeLoader` solely for `index-v4.yaml`.
+- **Alternatives Considered**: Requiring `zstandard` unconditionally on all Python versions; attempting transparent fallback to YAML Format 3 caches.
+- **Rationale**: Supports upstream `rosdistro` `--long=27` (128 MiB window) zstd frames cleanly on both current Python 3.13 and future Python 3.14+, uses `stream_reader` to handle zstd frames with or without content-size headers, and enforces the clean break to Format 3 JSON+zstd.
+- **Impact / Reversibility**: Isolated in `python/src/rosdistro_mcp/validation.py` and `python/pyproject.toml`.
+
+### DEC-PY-012: SQLite Schema v2 with Separate Blob Tables for Interface Definitions, Launch Summaries, and Rosdep Raw Rules
+- **Choice**: Bump `INDEX_SCHEMA_VERSION` to `"2"`. Store large payloads (`interface_contents.definition`, `interface_contents.launch_summary_json`, `rosdep_raw.raw_json`) in dedicated sidecar tables separate from summary rows (`interfaces`, `rosdeps`), and add dedicated FTS5 virtual tables `plugins_fts` and `rosdeps_fts` plus enriched `content_tokens` in `interfaces_fts` and `packages_fts` (capped per-package at `16,000` chars).
+- **Alternatives Considered**: Storing interface definitions and launch summary JSON inline on `interfaces`; searching plugins and rosdeps with SQL `LIKE` scans.
+- **Rationale**: Keeps `search_interfaces(include_content=False)`, `get_package`, and `search_system_dependencies` hot paths completely free of large blob I/O, lazily hydrating `interface_contents` only for the returned page when `include_content=True` or on `get_interface_details`, while giving sub-10 ms BM25 search across interface fields, launch args/nodes, plugin classes, and OS package names.
+- **Impact / Reversibility**: Internal SQLite schema versioned via `meta.schema_version = "2"`.
+
+### DEC-PY-013: Stdlib `xml.etree.ElementTree` Pluginlib Parser with Per-File Resilience
+- **Choice**: Parse `plugin_definitions` XML strings using stdlib `xml.etree.ElementTree` supporting both root `<library>` and `<class_libraries><library>`, defaulting missing/empty `<class name>` to `type`, collapsing `<description>` whitespace, sorting by `(xml_path, base_class_type, name, type)`, and logging a warning + skipping individual malformed XML files rather than failing entire distro ingestion.
+- **Alternatives Considered**: Adding an external `lxml` dependency; aborting entire distro startup on one upstream malformed plugin XML.
+- **Rationale**: Zero extra native dependency, 100% deterministic parity with `shared/fixtures/golden_expected.json` and Rust `quick-xml`, and consistent with `DEC-PY-009`'s resilience for embedded XML strings inside strictly schema-validated caches.
+- **Impact / Reversibility**: Self-contained helper `parse_plugin_definitions` in `python/src/rosdistro_mcp/ingestion.py`.
+
+### DEC-PY-014: Structured `_truncation` Metadata Only & Self-Describing Distro Metadata Priority
+- **Choice**: Remove the legacy `"Truncated content at N of M lines"` regex sentinel completely and read structured `_truncation` maps (distinguishing package keys `"README.md"`/`"CHANGELOG.rst"` from repo keys `"_readme"`/`"_contributing"`). Resolve `distribution_type`, `distribution_status`, and `python_version` in priority order: Format 3 cache JSON top-level fields -> `index-v4.yaml` metadata -> closed ROS 1 set heuristic.
+- **Alternatives Considered**: Dual-mode regex + `_truncation` fallback; letting `index-v4.yaml` override cache JSON metadata.
+- **Rationale**: Eliminates false-positive truncation flags when documentation text contains literal truncation phrases, exposes exact `kept_lines`/`total_lines`, and makes standalone `--cache-dir` mode self-describing (e.g. `noetic` ROS 1 `docs_uri` without relying on heuristics when cache JSON declares `distribution_type`).
+- **Impact / Reversibility**: Contained in `python/src/rosdistro_mcp/ingestion.py` and `python/src/rosdistro_mcp/loader.py`.
+
+### DEC-PY-015: Static Template MIME Type on `ros://distro/{distro}/package/{pkg}/interface/{kind}/{name}` in `mcp 2.3.0`
+- **Choice**: Register resource template `ros://distro/{distro}/package/{pkg}/interface/{kind}/{name}` with `mime_type="text/plain"`, returning raw `.msg`/`.srv`/`.action` definition text or serialized `launch_summary` JSON string, and raising `ResourceNotFoundError` when the interface or its cached definition/summary is absent.
+- **Alternatives Considered**: Forking `MCPServer._resource_manager` to dynamically override per-URI MIME types on a single template.
+- **Rationale**: In `mcp 2.3.0`, `@mcp.resource` templates take a single static `mime_type` and require handlers to return `str | bytes`. Returning raw text for `.msg`/`.srv`/`.action` and compact JSON text for `launch` satisfies all MCP clients and conformance checks cleanly without monkey-patching SDK internals.
+- **Impact / Reversibility**: Single decorator in `python/src/rosdistro_mcp/server.py`; easily upgraded if a future `mcp` 2.x release allows returning `ReadResourceContents` directly from template functions.
 
 ---
 
 ## Rust Team Decisions (Rolled Up from `rust/DECISIONS.md`)
 
-### DEC-RS-001: YAML Parsing & Anchor/Alias Resolution with `serde-saphyr` 2.2
-- **Choice**: Use `serde-saphyr` (`2.2`, features `["deserialize", "huge_documents"]`) configured with `budget: None`, elevated `AliasLimits` (`max_total_replayed_events: 50_000_000`, `max_replay_stack_depth: 128`, `max_alias_expansions_per_anchor: usize::MAX`), `DuplicateKeyPolicy::LastWins`, `MergeKeyPolicy::Merge`, `strict_booleans: true`, and `leading_zero_numbers_as_strings: true`.
-- **Alternatives Considered**: `yaml-rust2` (manual AST-to-JSON tree conversion); `serde_yaml_ng` (fork of deprecated `serde_yaml`); `serde-saphyr 3.0.0-rc.1` (prerelease).
-- **Rationale**: `serde-saphyr 2.2` is stable, panic-free, actively maintained, directly deserializes YAML `&idNNN`/`*idNNN` anchors/aliases into `serde_json::Value`, and verified 100% clean resolution against `rolling-extended-cache.yaml` and the 3,000-package scaled fixtures. Enabling `strict_booleans` and `leading_zero_numbers_as_strings` prevents YAML 1.1 implicit coercion hazards (`yes`/`no`/`on`/`off` or leading-zero git refs/versions becoming booleans/octals) while still matching `rosdistro`'s actual data types.
-- **Impact / Reversibility**: Encapsulated inside `rust/src/yaml_parse.rs`; swappable without touching any other module.
+### DEC-RS-001: Index YAML Parsing with `serde-saphyr` 2.2 *(Scoped to `index-v4.yaml` in v2 via `DEC-RS-013`)*
+- **Choice**: Originally used `serde-saphyr` (`2.2`, `["deserialize", "huge_documents"]`) for Format 3 YAML caches + `index-v4.yaml`; in v2 (`DEC-RS-013`), dropped `huge_documents` and retained `serde-saphyr` (`["deserialize"]`) exclusively for `index-v4.yaml` (and v2/v3 index YAML) parsing with `strict_booleans: true` and `leading_zero_numbers_as_strings: true`.
+- **Alternatives Considered**: `yaml-rust2`; `serde_yaml_ng`; `serde-saphyr 3.0.0-rc.1`.
+- **Rationale**: Stable, panic-free, actively maintained YAML parser preventing YAML 1.1 implicit scalar coercion hazards.
+- **Impact / Reversibility**: Encapsulated inside `rust/src/yaml_parse.rs` (`21 LOC`).
 
 ### DEC-RS-002: Strictly Offline Draft 2020-12 JSON Schema Validation (`jsonschema` 0.64)
 - **Choice**: Use `jsonschema = { version = "0.64", default-features = false }` compiled with `Draft::Draft202012`, embedding a verbatim copy of `shared/rosdistro_cache_3.schema.json` in `rust/schemas/rosdistro_cache_3.schema.json` via `include_str!` (overridable via `--schema-path`). Validate the parsed `serde_json::Value` before typed catalog extraction.
@@ -183,26 +219,26 @@ This document records the baseline architectural decisions from the initial `/gr
 ### DEC-RS-004: Official `rmcp` 3.12 SDK Direct `ServerHandler` + Stateless Streamable HTTP & Non-Blocking `stdio_pipes`
 - **Choice**: Implement `rmcp::ServerHandler` directly on `RosDistroMcpServer` (`rust/src/mcp.rs`) with `schemars 1.2` tool input schemas. Serve `/mcp` via `rmcp::transport::streamable_http_server::StreamableHttpService` backed by `NeverSessionManager` with `legacy_session_mode: false` and `json_response: true`. Configure `allowed_hosts` adaptively: keep loopback DNS-rebinding protection for `127.0.0.1`/`localhost`/`::1`, add `--host` for explicit non-loopback binds, and disable `Host` allowlisting when binding to `0.0.0.0`/`::` behind container ingress/reverse proxies. For `--transport stdio`, use `rmcp::transport::io::stdio_pipes()` and direct all `tracing_subscriber` output strictly to `std::io::stderr`.
 - **Alternatives Considered**: Using `#[tool_router]`/`#[prompt_router]` proc macros; stateful `LocalSessionManager`; blocking `tokio::io::stdin/stdout`.
-- **Rationale**: Implementing `ServerHandler` directly gives deterministic control over `CallToolResult::error` (`isError: true`) for out-of-range integer arguments (`limit: 0`, `limit: 101`, `depth: 4`) without JSON-RPC deserialization short-circuiting, explicit resource MIME types (`application/json`, `text/markdown`, `text/plain`), and exact resource template registration. `NeverSessionManager` guarantees true stateless horizontal scalability, and `stdio_pipes()` avoids Tokio blocking-pool thread handoffs on Linux FIFOs.
+- **Rationale**: Implementing `ServerHandler` directly gives deterministic control over `CallToolResult::error` (`isError: true`) for out-of-range integer arguments (`limit: 0`, `limit: 101`, `depth: 4`, negative `offset`), dynamic per-kind MIME types on resource reads (`application/json` for `launch` vs. `text/plain` for `msg`/`srv`/`action`), and exact resource template registration. `NeverSessionManager` guarantees true stateless horizontal scalability, and `stdio_pipes()` avoids Tokio blocking-pool thread handoffs on Linux FIFOs.
 - **Impact / Reversibility**: Contained in `rust/src/mcp.rs`, `rust/src/http.rs`, and `rust/src/main.rs`.
 
 ### DEC-RS-005: Custom Tantivy 0.27 ROS Tokenizer, Zero-Doc-Store Fast Fields, and `SearchBackend` Trait
-- **Choice**: Define a clean `trait SearchBackend: Send + Sync` (`rust/src/search/mod.rs`) implemented by `TantivySearchBackend` (`rust/src/search/tantivy_backend.rs`). Register two custom Tantivy tokenizers (`rust/src/search/tokenizer.rs`): `RosTextTokenizer` (splits `snake_case`, `kebab-case`, `/`, `.`, punctuation, and `CamelCase` boundaries, ASCII-folds and lowercases, emits full lowercased segment plus CamelCase subtokens and alpha prefixes of long trailing-digit tokens like `PointCloud2` → `pointcloud`, while keeping short versioned identifiers like `tf2`, `ros2`, `nav2` intact without emitting noisy standalone digit tokens) and `RosExactTokenizer` (exact lowercased identifier match). Store only a `FAST` `u64` `idx` column in Tantivy (no `STORED` fields), look up records in O(1) from `DistroCatalog`, query via per-term `DisjunctionMaxQuery` (`tie_breaker: 0.25`) + exact-name boost, and blend BM25 with ROS quality signals (`released`, `log1p(dependants_count)`, `log1p(stars)`, exponential `last_commit_time` decay, `core_tier`, and `0.35x` deprecation multiplier).
+- **Choice**: Define a clean `trait SearchBackend: Send + Sync` (`rust/src/search/mod.rs`) implemented by `TantivySearchBackend` (`rust/src/search/tantivy_backend.rs`). Register two custom Tantivy tokenizers (`rust/src/search/tokenizer.rs`): `RosTextTokenizer` (splits `snake_case`, `kebab-case`, `/`, `.`, `::`, punctuation, and `CamelCase` boundaries, ASCII-folds and lowercases, emits full lowercased segment plus CamelCase subtokens and alpha prefixes of long trailing-digit tokens like `PointCloud2` → `pointcloud`, while keeping short versioned identifiers like `tf2`, `ros2`, `nav2` intact without emitting noisy standalone digit tokens) and `RosExactTokenizer` (exact lowercased identifier match). Store only a `FAST` `u64` `idx` column in Tantivy (no `STORED` fields), look up records in O(1) from `DistroCatalog`, query via per-term `DisjunctionMaxQuery` (`tie_breaker: 0.25`) + exact-name boost, and blend BM25 with ROS quality signals (`released`, `log1p(dependants_count)`, `log1p(stars)`, exponential `last_commit_time` decay, `core_tier`, and `0.35x` deprecation multiplier).
 - **Alternatives Considered**: Built-in Tantivy English stemmer / `QueryParser`; storing full JSON fields inside Tantivy's doc store; skipping a `SearchBackend` trait.
-- **Rationale**: Avoiding stored doc fields eliminates doc-store decompression latency and cuts `--prebuild` disk size to 1.123 MiB for 3,000 packages (p50 `search_packages` latency 2.969 ms over HTTP+MCP, 8/8 #1 canonical relevance hits). Keeping `SearchBackend` behind a trait makes plugging in a future hybrid BM25 + local ONNX embedding RRF backend additive and non-invasive.
-- **Impact / Reversibility**: Isolated under `rust/src/search/`.
+- **Rationale**: Avoiding stored doc fields eliminates doc-store decompression latency and keeps `--prebuild` disk size to `1.466 MiB` for 3,000 enriched v2 packages (`2.517 ms` p50 `search_packages` latency over HTTP+MCP, 8/8 #1 canonical relevance hits). Keeping `SearchBackend` behind a trait makes plugging in a future hybrid BM25 + local ONNX embedding RRF backend additive and non-invasive.
+- **Impact / Reversibility**: Isolated under `rust/src/search/` (expanded to 5 per-distro indexes in `DEC-RS-016`).
 
 ### DEC-RS-006: Sequential Single-Threaded Tantivy Index Builds (`15 MB` Arena Cap)
-- **Choice**: Build per-distro Tantivy indexes (`packages`, `interfaces`, `repos`) sequentially using `index.writer_with_num_threads(1, 15_000_000)` and drop each `IndexWriter` immediately after `commit()`.
+- **Choice**: Build per-distro Tantivy indexes (`packages`, `interfaces`, `repos`, `plugins`, `rosdeps`) sequentially using `index.writer_with_num_threads(1, 15_000_000)` and drop each `IndexWriter` immediately after `commit()`.
 - **Alternatives Considered**: Parallel multi-threaded index writers across all distros concurrently.
-- **Rationale**: Tantivy allocates the full writer arena upfront per active `IndexWriter`. Sequential single-threaded writes cap peak writer RAM at ~15 MB instead of 15×15 MB (~225 MB) across 5 distros while still indexing 3,000 packages in under 1 second total (cold startup 0.979 s, prebuilt steady-state RSS 43.59 MiB).
+- **Rationale**: Tantivy allocates the full writer arena upfront per active `IndexWriter`. Sequential single-threaded writes cap peak writer RAM at ~15 MB instead of 25×15 MB across 5 distros while still indexing 3,000 enriched packages in under 1 second total (cold startup `0.972 s`, prebuilt steady-state RSS `45.52 MiB`).
 - **Impact / Reversibility**: Single constant/loop in `rust/src/search/tantivy_backend.rs`; easily tunable if very large (>20k pkg) multi-distro cold builds ever warrant parallel workers.
 
 ### DEC-RS-007: Prebuilt Directory Layout (`manifest.json` + `postcard`+`zstd` + Mmap Tantivy)
-- **Choice**: Store `--prebuild` output as a directory containing `manifest.json` (format version, schema SHA-256, timestamp, distros), `snapshot.postcard.zst` (`postcard 1.2` binary serialization compressed with `zstd` level 3), and `tantivy/<distro>/{packages,interfaces,repos}` (`MmapDirectory`). Keep `CatalogSnapshot` 100% strictly typed (no `serde_json::Value` inside) so `postcard` round-trips cleanly and compactly.
+- **Choice**: Store `--prebuild` output as a directory containing `manifest.json` (format version, schema SHA-256, timestamp, distros), `snapshot.postcard.zst` (`postcard 1.2` binary serialization compressed with `zstd` level 3), and `tantivy/<distro>/{packages,interfaces,repos,plugins,rosdeps}` (`MmapDirectory`). Keep `CatalogSnapshot` 100% strictly typed (no `serde_json::Value` inside) so `postcard` round-trips cleanly and compactly.
 - **Alternatives Considered**: Single JSON/CBOR file + rebuild Tantivy on startup; `rkyv` zero-copy archives; SQLite file.
-- **Rationale**: `postcard` + `zstd` produces tiny snapshots and deserializes in milliseconds, while `MmapDirectory` maps Tantivy segments directly into memory with zero re-indexing (prebuilt startup 0.166 s including harness 150 ms `/readyz` poll cadence, 1.123 MiB total on disk for 3,000 packages, 43.59 MiB steady-state RSS).
-- **Impact / Reversibility**: Isolated in `rust/src/prebuilt.rs`; `PREBUILT_FORMAT_VERSION` enables safe format migrations.
+- **Rationale**: `postcard` + `zstd` produces tiny snapshots and deserializes in milliseconds, while `MmapDirectory` maps Tantivy segments directly into memory with zero re-indexing (prebuilt startup `0.167 s` including harness 150 ms `/readyz` poll cadence, `1.466 MiB` total on disk for 3,000 enriched packages, `45.52 MiB` steady-state RSS).
+- **Impact / Reversibility**: Isolated in `rust/src/prebuilt.rs`; bumped to `PREBUILT_FORMAT_VERSION = 2` in `DEC-RS-016`.
 
 ### DEC-RS-008: Lock-Free `ArcSwap` + Conditional Incremental Refresh (`ETag` / `Last-Modified` / `mtime`+`SHA-256`)
 - **Choice**: Hold the active `LiveCatalog` (`CatalogSnapshot` + `Arc<dyn SearchBackend>` + `generation`) inside an `ArcSwap<Option<Arc<LiveCatalog>>>` for lock-free request hot paths, paired with `IngestionClient` caching per-URL HTTP `ETag`/`Last-Modified` headers (and per-file `mtime` + `SHA-256`) plus last-good `DistroCatalog` per distro. On background refresh, only re-parse and re-validate distros that actually changed; commit new headers/hashes and swap `ArcSwap` ONLY if all distros succeed; on any error, reject the reload, keep serving the last known-good snapshot (`HTTP 200` on `/readyz`, generation unchanged), and expose `last_refresh_status: "error"` + `last_refresh_error`.
@@ -210,22 +246,20 @@ This document records the baseline architectural decisions from the initial `/gr
 - **Rationale**: `ArcSwap` guarantees zero lock contention on concurrent MCP reads while conditional HTTP `304 Not Modified` and local hash checks minimize bandwidth and CPU during periodic polling.
 - **Impact / Reversibility**: Contained in `rust/src/state.rs` and `rust/src/ingest.rs`.
 
-### DEC-RS-009: Standalone `--cache-dir` ROS 1 Distro Inference
-- **Choice**: When loading from `--cache-dir` without `--index-url` (where `index-v4.yaml` must be ignored per contract §1.2), infer `distribution_type = "ros1"` for known ROS 1 distribution names (`noetic`, `melodic`, `kinetic`, `lunar`, `indigo`, `jade`, `hydro`, `groovy`, `fuerte`, `electric`, `diamondback`, `cturtle`, `boxturtle`) and `"ros2"` otherwise, with `python_version = Some(3)` and `distribution_status = None`.
+### DEC-RS-009: Standalone `--cache-dir` ROS 1 Distro Inference *(Fallback Only in v2)*
+- **Choice**: When loading from `--cache-dir` without `--index-url` (where `index-v4.yaml` must be ignored per contract §1.2) AND a Format 3 cache omits the optional self-describing top-level fields, infer `distribution_type = "ros1"` for known ROS 1 distribution names (`noetic`..`boxturtle`) and `"ros2"` otherwise. In v2, cache JSON top-level `distribution_type`, `distribution_status`, and `python_version` take highest priority per contract §3.1.
 - **Alternatives Considered**: Always assuming `"ros2"` in `--cache-dir` mode; opportunistically reading sibling `index-v4.yaml`.
-- **Rationale**: Respects the contract rule to ignore `index-v4.yaml` in `--cache-dir` mode while still producing accurate REP-149 `$ROS_VERSION` evaluation and ROS 1 `docs.ros.org/en/<distro>/api/<pkg>/html/` URLs for standalone Noetic caches.
-- **Impact / Reversibility**: Single lookup table (`ROS1_DISTROS`) in `rust/src/ingest.rs`; logged in `V3_CACHE_WISHLIST.md` for upstream V3 cache metadata.
+- **Rationale**: Respects the contract rule to ignore `index-v4.yaml` in `--cache-dir` mode while prioritizing self-describing Format 3 metadata whenever present.
+- **Impact / Reversibility**: Contained in `rust/src/ingest.rs`.
 
-### DEC-RS-010: Canonical Package Naming When `source_repo_resources` Uses Empty or Path Keys
-- **Choice**: When iterating non-`_` package maps under `source_repo_resources.<repo>`, always derive the canonical package name from `<name>` inside parsed `package.xml`, fall back to `release_resources` by both entry key and canonical `<name>`, and treat an omitted `package_path` on an empty key `""` (or key equal to package name) as `""`.
-- **Alternatives Considered**: Trusting the YAML map key under `source_repo_resources.<repo>` as the package name.
-- **Rationale**: Real V3 caches and the conformance hot-reload fixture (`hot_reload_test_pkg`) use `""` as the map key for root-level single-package repos. Deriving the canonical name from `package.xml` guarantees consistent indexing and `release_resources` merging.
-- **Impact / Reversibility**: Handled cleanly inside `build_distro_catalog` (`rust/src/ingest.rs`).
+### DEC-RS-010: Canonical Package Naming *(Superseded by Format 3 Schema in `DEC-RS-013`)*
+- **Choice**: In v1, derived canonical names from `package.xml` to tolerate empty `""` map keys and omitted `package_path`. In v2 (`DEC-M0-006` / `DEC-RS-013`), `rosdistro_cache_3.schema.json` strictly enforces canonical non-empty package keys (`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`) and required `package_path` before ingestion, removing legacy empty-key shims.
+- **Impact / Reversibility**: Simplified inside `rust/src/ingest.rs`.
 
 ### DEC-RS-011: Pure-Rust TLS (`rustls`) & Distroless Non-Root Container Image
 - **Choice**: Configure `reqwest 0.13` with `rustls` (no OpenSSL dependency) and package `rust/Dockerfile` as a multi-stage build producing a stripped ThinLTO binary running on `gcr.io/distroless/cc-debian12:nonroot`.
 - **Alternatives Considered**: `native-tls` (OpenSSL); `debian:bookworm-slim` runtime image; fully static musl target.
-- **Rationale**: `rustls` + `gcr.io/distroless/cc-debian12:nonroot` avoids OpenSSL dynamic-linking drift, minimizes image footprint and CVE surface, includes standard CA roots for HTTPS index polling, and avoids musl allocator performance regressions on Tantivy/Tokio workloads.
+- **Rationale**: `rustls` + `gcr.io/distroless/cc-debian12:nonroot` avoids OpenSSL dynamic-linking drift (`ldd` links only `libc`/`libm`/`libgcc_s`), minimizes image footprint and CVE surface, includes standard CA roots for HTTPS index polling, and avoids musl allocator performance regressions on Tantivy/Tokio workloads.
 - **Impact / Reversibility**: Build/packaging choice in `rust/Cargo.toml` and `rust/Dockerfile`.
 
 ### DEC-RS-012: Warning Hygiene & `cargo-clippy` Environment Availability
@@ -234,34 +268,60 @@ This document records the baseline architectural decisions from the initial `/gr
 - **Rationale**: Respects exclusive write scope (`rust/` only) and sandbox boundaries while enforcing zero-warning strict compilation across all library, binary, and integration test targets.
 - **Impact / Reversibility**: Zero impact on runtime code; `cargo clippy --all-targets -- -D warnings` can be run directly in any CI environment with `clippy` installed.
 
+### DEC-RS-013: Format 3 Clean Break to JSON + Zstandard (`window_log >= 27`) and Dependency Cleanup
+- **Choice**: Create `rust/src/cache_format.rs` to decode Format 3 caches strictly as `.json` or `.json.zst` via `zstd::stream::read::Decoder` with `window_log_max(28)` (256 MiB ceiling, safely supporting upstream `rosdistro` `ZSTD_WINDOW_LOG=27` / 128 MiB long-distance matching) streaming directly into `serde_json::from_reader::<_, Value>`. Explicitly reject `.yaml`/`.yaml.gz`/`.yml`/`.yml.gz`/`.gz` Format 3 caches and gzip magic bytes (`[0x1F, 0x8B]`). Remove `flate2` and `regex` from `Cargo.toml`, and drop the `huge_documents` feature from `serde-saphyr` (retaining `serde-saphyr` with `["deserialize"]` exclusively for `index-v4.yaml` parsing in `rust/src/yaml_parse.rs`).
+- **Alternatives Considered**: Keeping Format 3 YAML fallback alongside JSON; buffering full decompressed JSON into a `Vec<u8>` before `serde_json::from_slice`; keeping `regex` for fallback truncation checks.
+- **Rationale**: Matches `shared/mcp_contract.md` clean-break requirement (no legacy Format 3 YAML compatibility, no legacy truncation footer regex). Streaming zstd directly into `serde_json::from_reader` avoids a redundant full-document intermediate copy on large real-world caches while keeping `window_log_max` bounded against crafted memory-exhaustion frames. Removing `flate2` and `regex` trimmed direct dependencies from 27 → 25 and resolved crates from 388 → 383.
+- **Impact / Reversibility**: Isolated in `rust/src/cache_format.rs` and `rust/src/yaml_parse.rs`. Supersedes Format 3 YAML cache usage in `DEC-RS-001` and legacy empty-key/sentinel handling in `DEC-RS-010`.
+
+### DEC-RS-014: Native Streaming `quick-xml` Pluginlib XML Parser (`rust/src/plugin_xml.rs`)
+- **Choice**: Implement a dedicated streaming `quick-xml 0.42` parser in `rust/src/plugin_xml.rs` handling both `<library path="...">` root elements and `<class_libraries><library path="...">...</library></class_libraries>`, trimming attributes, defaulting missing/blank `name` to `type`, collapsing `<description>` whitespace with entity/char-ref decoding, sorting deterministically by `(xml_path, base_class_type, name, type)`, and logging a `tracing::warn!` while skipping malformed XML entries rather than aborting ingestion.
+- **Alternatives Considered**: DOM XML parsing (`roxmltree`); failing the entire distro ingestion on malformed upstream plugin XML.
+- **Rationale**: Reuses the existing `quick-xml` dependency with zero new crates, matches contract §3.4 verbatim, and isolates upstream malformed plugin XMLs gracefully.
+- **Impact / Reversibility**: Self-contained in `rust/src/plugin_xml.rs` (`241 LOC`) with unit and golden parity tests.
+
+### DEC-RS-015: Compact JSON Strings for Postcard-Safe `launch_summary` & `rosdep` Exact Fidelity
+- **Choice**: Store cached `launch_summary` (`FlatInterfaceRecord.launch_summary_json: Option<String>`) and rosdep mappings (`RosdepRecord.raw_json: Option<String>`, `RosdepRecord.resolved_json: String`) as compact JSON strings inside `CatalogSnapshot` rather than `serde_json::Value` or lossy typed structs, parsing on demand for tool responses and OS/version filtering (`filter_rosdep_resolved` / `rosdep_has_non_null_rule`).
+- **Alternatives Considered**: Converting `CatalogSnapshot` prebuilt serialization from `postcard` to JSON/MessagePack; modeling polymorphic `launch_summary` and `rosdep.resolved` with custom typed enums.
+- **Rationale**: `postcard` does not support self-describing `serde_json::Value` (`deserialize_any`), and exact upstream key presence/omission (e.g., `launch_summary.args[*]` omitting `"choices"` when absent while emitting `"description": null`, and polymorphic `rosdep.resolved` specs including explicit `null` OS-version masks) must round-trip with 100% fidelity. Storing canonical compact JSON strings keeps `CatalogSnapshot` 100% `postcard`-serializable with near-zero zstd overhead and exact JSON equality on `get_interface_details` and `get_system_dependency`.
+- **Impact / Reversibility**: Encapsulated inside `rust/src/model.rs`, `rust/src/ingest.rs`, `rust/src/search/mod.rs`, and `rust/src/mcp.rs`.
+
+### DEC-RS-016: Prebuilt Format V2 (`PREBUILT_FORMAT_VERSION = 2`) with 5 Tantivy Indexes per Distro
+- **Choice**: Bump `PREBUILT_FORMAT_VERSION` from `1` to `2` in `rust/src/prebuilt.rs` and expand per-distro Tantivy `MmapDirectory` indexes from 3 to 5 (`packages`, `interfaces`, `repos`, `plugins`, `rosdeps`). Enrich `packages` with `interface_content` (flattened definitions + launch summaries) and `plugin_classes`, enrich `interfaces` with `content` (definition text or flattened launch summary), and retain sequential single-threaded 15 MB writer arenas + zero stored fields (`FAST` `u64` `idx` only) across all 5 indexes.
+- **Alternatives Considered**: Reusing a single shared Tantivy index across entity types with a discriminator field; keeping `PREBUILT_FORMAT_VERSION = 1`.
+- **Rationale**: Dedicated per-entity indexes preserve clean BM25 IDF statistics per domain (so large package READMEs never distort short rosdep key or plugin class IDF scores) while zero stored fields keep prebuilt disk footprint minimal (`1.466 MiB` for 3,000 packages). Bumping `PREBUILT_FORMAT_VERSION` guarantees clean rejection of stale Format V1 prebuilt directories with a clear error message.
+- **Impact / Reversibility**: Contained in `rust/src/prebuilt.rs` and `rust/src/search/tantivy_backend.rs`.
+
 ---
 
 ## Key Divergences & Review Callouts
 
-Both implementations pass 100% of the shared black-box conformance suite (`5/5` suites) and achieve `8/8` #1 canonical search hits on the 3,000-package benchmark, but they diverge in several concrete design areas worth reviewing before choosing a primary deployment target or unifying behavior:
+Both implementations pass 100% of the expanded v2 shared black-box conformance suite (`5/5` suites covering 13 tools, 7 resources, 3 prompts, pagination, and strict `.json`/`.json.zst` Format 3 validation) and achieve `8/8` #1 canonical search hits on the 3,000-package `.json.zst` benchmark. Key design divergences to review:
 
-1. **Search Query Semantics & Quality Weighting (`DEC-PY-003`/`004` vs. `DEC-RS-005`)**
-   - **Python (SQLite FTS5)** uses `porter unicode61` stemming + prefix `*` matching (`>= 4` chars) + **AND-first, OR-fallback**, combined with a heavier multiplicative quality bonus (`1 + 0.12 * quality`) and hyperbolic commit-recency decay (`1 / (1 + days / 180)` anchored to max `last_commit_time`).
-   - **Rust (Tantivy)** uses non-stemming `RosTextTokenizer` + **OR (`Occur::Should`) per-term `DisjunctionMaxQuery`** (`tie_breaker = 0.25`) with a strong `6.0x` name weight and gentler quality multiplier (`1.0 + 0.25*released + 0.12*ln(1+deps) + 0.06*ln(1+stars) + ...`) plus exponential decay (`0.15 * exp(-days / 365)` anchored to `distro.last_updated`).
-   - **Visible effect in 3,000-package benchmark**: On `"nav2 planner"` and `"behavior tree navigation"`, Python returns tighter, high-precision subsets (`2` and `1` results), whereas Rust surfaces exact matches #1 with wide score gaps while filling slots #2–#5 with closely related `nav2_*` / `nav_msgs` siblings. On `"pointcloud laser scan"`, Rust ranks unreleased `pointcloud_to_laserscan` **#2** right behind `sensor_msgs`, while Python's heavier `released` + `dependants` quality bonus pushes synthetic released `lidar_suite_*_msgs` ahead of `pointcloud_to_laserscan`.
+1. **Search Query Semantics, Enriched BM25 & Quality Weighting (`DEC-PY-003`/`004`/`012` vs. `DEC-RS-005`/`016`)**
+   - **Python (SQLite FTS5 v2)** uses `porter unicode61` stemming + prefix `*` matching (`>= 4` chars) + **AND-first, OR-fallback** across 5 FTS5 tables (capping enriched package `content_tokens` at `16,000` chars), combined with a heavier multiplicative quality bonus (`1 + 0.12 * quality`) and hyperbolic commit-recency decay (`1 / (1 + days / 180)`).
+   - **Rust (Tantivy v2)** uses non-stemming `RosTextTokenizer` + **OR (`Occur::Should`) per-term `DisjunctionMaxQuery`** (`tie_breaker = 0.25`) across 5 dedicated per-distro Tantivy indexes with a strong `6.0x` name weight and gentler quality multiplier (`1.0 + 0.25*released + 0.12*ln(1+deps) + 0.06*ln(1+stars) + ...`) plus exponential decay (`0.15 * exp(-days / 365)`).
+   - **Visible effect in v2 3,000-package benchmark**: Enriched plugin-XML indexing in v2 expanded Python's `"nav2 planner"` results from 2 to 5 hits (surfacing `nav_suite_*_core` packages exporting `nav2_core::GlobalPlanner`). On `"pointcloud laser scan"` and `"differential drive controller"`, Rust continues to deliver stronger #2 recall (`pointcloud_to_laserscan` #2 despite `released: false`, and `controller_interface` #2), whereas Python's heavier `released` + `dependants` quality bonus ranks synthetic released packages above unreleased `pointcloud_to_laserscan`.
 
-2. **Prebuilt Artifact Format & Size (`DEC-PY-002` vs. `DEC-RS-007`)**
-   - **Python** writes a single SQLite + FTS5 database file (accepting either a file path or a directory for `--prebuilt-path`), weighing **21.676 MiB** on disk for 3,000 packages because FTS5 duplicates pre-tokenized text + uncompressed docs in SQLite pages.
-   - **Rust** writes a directory (`manifest.json` + `snapshot.postcard.zst` + zero-doc-store `MmapDirectory` Tantivy indexes), weighing **1.123 MiB** for the exact same 3,000 packages (**19.30x smaller**) and booting straight from mmap'd segments. Note that Rust strictly requires `--prebuilt-path` to be a directory (not an existing regular file).
+2. **Prebuilt Artifact Format, Versioning & Size (`DEC-PY-002`/`012` vs. `DEC-RS-007`/`015`/`016`)**
+   - **Python** writes a single SQLite schema v2 database file (`meta.schema_version = "2"`, accepting either a file or directory for `--prebuilt-path`), weighing **26.195 MiB** on disk for 3,000 enriched v2 packages (separating `package_docs`, `interface_contents`, and `rosdep_raw` into dedicated blob tables so search hot paths stay lean).
+   - **Rust** writes a Prebuilt Format V2 directory (`PREBUILT_FORMAT_VERSION = 2`: `manifest.json` + `snapshot.postcard.zst` storing compact JSON strings for polymorphic `launch_summary`/`rosdep` + 5 zero-doc-store `MmapDirectory` Tantivy indexes per distro), weighing **1.466 MiB** for the exact same 3,000 packages (**17.87x smaller**) and booting straight from mmap'd segments. Rust strictly requires `--prebuilt-path` to be a directory.
 
-3. **ROS `package.xml` Parser Provenance & Fault Handling (`DEC-PY-009` vs. `DEC-RS-003`)**
-   - **Python** delegates to the canonical upstream `catkin_pkg` library, guaranteeing automatic fidelity if future ROS REPs extend `package.xml` (e.g., format 4), and explicitly catches `InvalidPackage` to skip malformed individual packages with a warning rather than failing the whole distro.
-   - **Rust** implements a custom streaming `quick-xml` REP-127/140/149 parser + recursive-descent condition evaluator (`677 LOC`), verified to 100% golden parity against `catkin_pkg` on all 5 fixture distros — eliminating the Python runtime dependency at the cost of maintaining parser parity if upstream `package.xml` specs evolve.
+3. **Interface Resource Template MIME Type (`DEC-PY-015` vs. `DEC-RS-004`)**
+   - Contract §5 item 6 specifies `ros://distro/{distro}/package/{pkg}/interface/{kind}/{name}` returns `text/plain` for `msg`/`srv`/`action` and `application/json` for `launch`.
+   - **Rust** implements `rmcp::ServerHandler::read_resource` directly and dynamically emits `application/json` for `launch` and `text/plain` for `msg`/`srv`/`action`.
+   - **Python** uses `mcp 2.3.0`'s `@mcp.resource` template decorator, which accepts only a single static `mime_type="text/plain"` (while still returning valid compact JSON text for `launch` summaries). Both pass conformance, but clients strictly switching on `mimeType` for launch resources will observe exact dynamic MIME types only on Rust until `mcp` 2.x supports per-read MIME overrides on templates.
 
-4. **YAML 1.1 vs. YAML 1.2 Scalar Strictness (`validation.py` vs. `DEC-RS-001`)**
-   - **Python** uses PyYAML `CSafeLoader` (YAML 1.1, identical to `rosdistro`).
-   - **Rust** uses `serde-saphyr 2.2` with `strict_booleans: true` and `leading_zero_numbers_as_strings: true` to prevent YAML 1.1 implicit type-coercion bugs (`yes`/`no`, leading-zero git refs) plus elevated alias-replay budgets (`50_000_000` events). Recommend verifying both against a live full-size `rosdistro#209` rolling extended cache once published upstream.
+4. **Zstandard Decoding & Dependency Footprint Trajectory (`DEC-PY-011` vs. `DEC-RS-013`)**
+   - **Python** added `zstandard>=0.22.0; python_version < '3.14'` (with automatic Python 3.14+ stdlib `compression.zstd` path), increasing direct runtime dependencies from `8 → 9` and `.venv` disk size from `89M → 112M` (`96.94 MiB` apparent).
+   - **Rust** dropped `flate2`, `regex`, and `serde-saphyr/huge_documents`, *reducing* direct runtime dependencies from `27 → 25` and `Cargo.lock` resolved crates from `388 → 383`, while streaming `zstd::stream::read::Decoder` (`window_log_max(28)`) straight into `serde_json::from_reader` inside a **23.52 MiB** stripped binary (`+0.29 MiB` over v1 despite 4 new tools and 2 extra indexes per distro).
 
-5. **Minor Standalone `--cache-dir` Inference Difference (`DEC-PY-006` vs. `DEC-RS-009`)**
-   - When `--cache-dir` is used without `--index-url` (ignoring `index-v4.yaml` per contract §1.2), both infer `distribution_type = "ros1"` for closed historical ROS 1 distros (`boxturtle`..`noetic`).
-   - **Divergence**: Python also infers `python_version = 2` for pre-Noetic ROS 1 distros (e.g., `melodic`, `kinetic`) and `distribution_status = "rolling"` for `rolling`, whereas Rust sets `python_version = Some(3)` and `distribution_status = None` for all standalone `--cache-dir` distros. Both behave identically for `noetic` and all ROS 2 distros; upstream V3 cache metadata (`V3_CACHE_WISHLIST.md` #2) will eliminate this heuristic entirely.
+5. **ROS XML Parsers & Malformed-Payload Isolation (`DEC-PY-009`/`013` vs. `DEC-RS-003`/`014`)**
+   - **Python** pairs official `catkin_pkg` (`package.xml`) with stdlib `xml.etree.ElementTree` (`plugin_definitions`), minimizing custom ROS spec maintenance.
+   - **Rust** pairs two zero-copy streaming `quick-xml 0.42` parsers (`package_xml.rs` `671 LOC` + `plugin_xml.rs` `241 LOC`), achieving 100% golden parity with zero Python dependency at the cost of tracking any future upstream `package.xml` format 4 changes manually.
 
-6. **Container Packaging & Healthcheck Strategy (`python/Dockerfile` vs. `DEC-RS-011`)**
-   - **Python** builds a 2-stage `python:3.13-slim` container (`libyaml-0-2`, non-root `rosdistro` user) with an embedded Docker `HEALTHCHECK` using `urllib.request`.
-   - **Rust** builds a 2-stage `rust:1-slim-bookworm` → `gcr.io/distroless/cc-debian12:nonroot` container shipping a single stripped **23.23 MiB** binary linking only `libc`/`libm`/`libgcc_s` (no OpenSSL, no shell, no embedded Docker `HEALTHCHECK`; designed for Kubernetes/Cloud Run HTTP probes against `/healthz` and `/readyz`).
-   - **Review action**: Neither Dockerfile was executed with `docker build` inside the sandbox; verify both on the host machine before deploying (commands provided in `README.md` and `COMPARISON.md`).
+6. **Self-Describing Metadata Closed the v1 Standalone `--cache-dir` Divergence (`DEC-PY-014` / `DEC-RS-009`)**
+   - Because Format 3 caches at `b401eecc` now embed top-level `distribution_type`, `distribution_status`, and `python_version`, both Python and Rust resolve identical distro metadata directly from standalone `--cache-dir` JSON caches without relying on heuristics. The minor pre-Noetic Python 2 heuristic difference (`DEC-PY-006` vs. `DEC-RS-009`) now only triggers if a custom cache omits those optional fields.
+
+7. **Container Packaging & Runtime Defaults (`python/Dockerfile` vs. `rust/Dockerfile`)**
+   - Both Dockerfiles now configure `ENV ROSDISTRO_MCP_HOST=0.0.0.0` and `ROSDISTRO_MCP_PORT=8000` and run as non-root. `rust/Dockerfile` fixes Cargo fingerprint invalidation and verifies `--help` in the builder stage before copying the `23.52 MiB` binary (linking only `libc`, `libm`, `libgcc_s`) into `gcr.io/distroless/cc-debian12:nonroot`.

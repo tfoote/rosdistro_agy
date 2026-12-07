@@ -1,196 +1,210 @@
-# Cross-Implementation Audit & Empirical Comparison: Python vs. Rust (`rosdistro-mcp`)
+# Cross-Implementation Audit & Empirical Comparison (v2): Python vs. Rust (`rosdistro-mcp`)
 
-This report presents an independent forensic audit, black-box conformance verification, and apples-to-apples 3,000-package benchmark comparing the **Python (`python/`)** and **Rust (`rust/`)** implementations of the ROS Distro V3 Extended Cache MCP Server against [`shared/mcp_contract.md`](shared/mcp_contract.md) and [`shared/rosdistro_cache_3.schema.json`](shared/rosdistro_cache_3.schema.json).
+This report presents an independent forensic audit, black-box conformance verification, and apples-to-apples 3,000-package `.json.zst` (`window_log=27`) benchmark comparing the **Python (`python/`)** and **Rust (`rust/`)** v2 implementations of the ROS Distro Format 3 Extended Cache MCP Server against [`shared/mcp_contract.md`](shared/mcp_contract.md) (13 MCP Tools, 7 MCP Resources, 3 MCP Prompts, stateless offset pagination) and [`shared/rosdistro_cache_3.schema.json`](shared/rosdistro_cache_3.schema.json) (`ros-infrastructure/rosdistro` `extended_cache_refactor` @ `b401eeccb388833031ae65a58038a50f0b45d828`).
 
-> **Audit Integrity Guarantee**: Every metric in this document comes verbatim from freshly executed native test suites, black-box conformance runs (`/tmp/conformance_python.json`, `/tmp/conformance_rust.json`), and sequential 100-iteration benchmarks (`/tmp/bench_python.json`, `/tmp/bench_rust.json`) against the exact same validated 3,000-package dataset. No numbers are estimated or extrapolated.
+> **Audit Integrity Guarantee**: Every metric in this document comes verbatim from freshly executed native test suites, black-box conformance runs (`/tmp/conformance_v2_python.json`, `/tmp/conformance_v2_rust.json`), and sequential 100-iteration benchmarks (`/tmp/bench_v2_python.json`, `/tmp/bench_v2_rust.json`) against the exact same validated 3,000-package `.json.zst` dataset. v1 comparison baselines come verbatim from the Milestone 2 JSON runs (`bench_python.json`, `bench_rust.json`). No numbers are estimated or extrapolated.
 
 ---
 
-## 1. Executive Summary & Headline Scorecard
+## 1. Executive Summary & Headline Scorecard (v2)
 
-**Both implementations pass 100% of the shared black-box conformance suite (`5/5` suites), enforce strict unmodified Draft 2020-12 JSON Schema validation before indexing, operate 100% offline during queries, and achieve `8/8` #1 canonical search relevance hits on the 3,000-package benchmark.**
+**Both implementations pass 100% of the expanded v2 black-box conformance suite (`5/5` suites covering 13 tools, 7 resources, 3 prompts, pagination, and strict Format 3 `.json`/`.json.zst` validation), strictly reject legacy Format 3 YAML/gzip caches and remove legacy truncation-footer regexes, operate 100% offline during queries, and achieve `8/8` #1 canonical search relevance hits on the 3,000-package dataset.**
 
 | Dimension | Python (`python/`) | Rust (`rust/`) | Comparison (Python vs. Rust) |
 |---|---|---|---|
-| **Audit Verdict** | **PASS** (0 issues) | **PASS** (0 issues) | Parity |
-| **Schema Byte-for-Byte Match** | Identical (`diff -q` exit 0) | Identical (`diff -q` exit 0) | Parity |
-| **Native Unit & Integration Tests** | **21 / 21** passed (`4.16s`) | **13 / 13** passed (`2.62s` exec, 0 warnings) | Parity |
-| **Black-Box Conformance (5 Suites)** | **5 / 5 PASS** (`26.408s` total) | **5 / 5 PASS** (`4.795s` total) | Rust **5.51x** faster overall (`91.78x` on `validate`) |
-| **3k-Pkg Cold Startup (`/readyz`)** | `6.161s` | `0.979s` | Rust **6.29x** faster |
-| **3k-Pkg `--prebuild` Time** | `6.415s` | `1.042s` | Rust **6.16x** faster |
-| **3k-Pkg Prebuilt Artifact Size** | `21.676 MiB` (`22,728,704 B`) | `1.123 MiB` (`1,177,849 B`) | Rust **19.30x** smaller |
-| **3k-Pkg Prebuilt Startup (`/readyz`)** | `1.385s` | `0.166s` *(poll-quantum bounded)* | Rust **8.33x** faster |
-| **3k-Pkg Cold Steady-State VmRSS** | `147.70 MiB` | `95.02 MiB` | Rust **35.7% lower** (`1.55x` less) |
-| **3k-Pkg Prebuilt Steady-State VmRSS** | `96.31 MiB` | `43.59 MiB` | Rust **54.7% lower** (`2.21x` less) |
-| **Prebuilt `search_packages` p50 / p95** | `9.768 ms` / `12.080 ms` | `2.969 ms` / `3.984 ms` | Rust **3.29x** p50 / **3.03x** p95 faster |
-| **Prebuilt `get_package` p50 / p95** | `4.609 ms` / `5.531 ms` | `2.022 ms` / `2.349 ms` | Rust **2.28x** p50 / **2.35x** p95 faster |
-| **Prebuilt `get_package_dependencies` p50 / p95** | `5.055 ms` / `11.269 ms` | `2.511 ms` / `7.627 ms` | Rust **2.01x** p50 / **1.48x** p95 faster |
-| **Prebuilt `search_interfaces` p50 / p95** | `3.902 ms` / `4.782 ms` | `2.586 ms` / `3.099 ms` | Rust **1.51x** p50 / **1.54x** p95 faster |
-| **Canonical Query #1 Hit Rate (3k Pkgs)** | **8 / 8** | **8 / 8** | Parity (Rust shows higher multi-term recall) |
-| **Source Code Size (Total / Non-Blank)** | `4,325` / `3,845` LOC (`14` files) | `6,421` / `5,896` LOC (`16` files) | Python **32.6% smaller** (`1.48x` fewer LOC) |
-| **Runtime Artifact Disk Footprint** | `89M` `.venv` (`74.00 MiB` apparent) + Python 3.13 + `libyaml` | `23.23 MiB` stripped binary (`24,358,056 B`) | Rust **3.19x** smaller vs. `.venv` alone |
+| **Audit Verdict (v2)** | **PASS** (0 issues) | **PASS** (0 issues) | Parity |
+| **Schema (`b401eecc`) Byte-for-Byte Match** | Identical (`diff -q` exit 0) | Identical (`diff -q` exit 0) | Parity |
+| **Clean Break (No Format 3 YAML / No Legacy Regex)** | Verified (rejects `.yaml`/`.gz`) | Verified (rejects `.yaml`/`.gz`; removed `flate2` & `regex`) | Parity |
+| **Native Unit & Integration Tests** | **22 / 22** passed (`5.48s`) | **15 / 15** passed (`2.40s` exec, 0 warnings) | Parity |
+| **Black-Box Conformance (5 Suites, v2)** | **5 / 5 PASS** (`38.880s` total) | **5 / 5 PASS** (`5.225s` total) | Rust **7.44x** faster overall (**122.92x** on `validate`) |
+| **3k-Pkg Cold Startup (`/readyz`)** | `6.450s` | `0.972s` | Rust **6.63x** faster |
+| **3k-Pkg `--prebuild` Time** | `6.602s` | `1.138s` | Rust **5.80x** faster |
+| **3k-Pkg Prebuilt Artifact Size** | `26.195 MiB` (`27,467,776 B`) | `1.466 MiB` (`1,537,471 B`) | Rust **17.87x** smaller |
+| **3k-Pkg Prebuilt Startup (`/readyz`)** | `1.232s` | `0.167s` *(poll-quantum bounded)* | Rust **7.39x** faster |
+| **3k-Pkg Cold Steady-State VmRSS** | `151.72 MiB` | `102.17 MiB` | Rust **32.7% lower** (`1.48x` less) |
+| **3k-Pkg Prebuilt Steady-State VmRSS** | `99.00 MiB` | `45.52 MiB` | Rust **54.0% lower** (`2.17x` less) |
+| **Prebuilt `search_packages` p50 / p95** | `8.182 ms` / `10.050 ms` | `2.517 ms` / `3.140 ms` | Rust **3.25x** p50 / **3.20x** p95 faster |
+| **Prebuilt `get_package` p50 / p95** | `3.287 ms` / `3.842 ms` | `1.970 ms` / `2.300 ms` | Rust **1.67x** p50 / **1.67x** p95 faster |
+| **Prebuilt `get_package_dependencies` p50 / p95** | `3.423 ms` / `7.095 ms` | `2.036 ms` / `4.030 ms` | Rust **1.68x** p50 / **1.76x** p95 faster |
+| **Prebuilt `search_interfaces` p50 / p95** | `3.336 ms` / `4.014 ms` | `2.385 ms` / `2.870 ms` | Rust **1.40x** p50 / **1.40x** p95 faster |
+| **Prebuilt `search_plugins` p50 / p95** | `3.574 ms` / `4.716 ms` | `1.920 ms` / `2.728 ms` | Rust **1.86x** p50 / **1.73x** p95 faster |
+| **Prebuilt `search_system_dependencies` p50 / p95** | `3.410 ms` / `4.339 ms` | `1.840 ms` / `2.418 ms` | Rust **1.85x** p50 / **1.79x** p95 faster |
+| **Canonical Query #1 Hit Rate (3k Pkgs)** | **8 / 8** | **8 / 8** | Parity (Rust shows stronger Top-2 recall) |
+| **Source Code Size (Total / Non-Blank)** | `5,874` / `5,279` LOC (`14` files) | `8,687` / `8,034` LOC (`18` files) | Python **32.4% smaller** (`1.48x` fewer LOC) |
+| **Runtime Artifact Disk Footprint** | `112M` `.venv` (`96.94 MiB` apparent) + Python 3.13 + `libyaml` | `23.52 MiB` stripped binary (`24,661,144 B`) | Rust **4.12x** smaller vs. `.venv` alone |
 
-**Bottom Line**: **Rust (`rust/`)** is the clear winner for production hosting, container density, CLI validation, and local `stdio` agents (6.3x faster cold start, 19.3x smaller prebuilt index, 54.7% lower RAM, 1.5x–3.3x faster queries, 23.2 MiB distroless binary). **Python (`python/`)** remains an exemplary, compact reference implementation (~33% less code) with official upstream `catkin_pkg` fidelity and straightforward SQLite/FTS5 inspectability.
+**Bottom Line**: The v2 upgrade to `.json.zst` (`window_log=27`) plus 4 new tools (`get_interface_details`, `search_plugins`, `search_system_dependencies`, `get_system_dependency`) **widened Rust's operational lead**: despite a `+44.3%` larger raw payload and 5 Tantivy indexes per distro instead of 3, Rust's cold startup actually got slightly *faster* (`0.979s → 0.972s`), its stripped binary grew by only `+0.29 MiB` (`23.23 → 23.52 MiB`) while *dropping* 2 direct dependencies (`flate2`, `regex`), and its prebuilt footprint stayed tiny (`1.466 MiB` disk, `45.52 MiB` RSS). **Rust (`rust/`)** remains the primary recommendation for production hosting, containers, CLI validation, and `stdio` agents, while **Python (`python/`)** remains an exemplary, compact (`-32.4%` LOC) `catkin_pkg`-backed reference implementation.
 
 ---
 
-## 2. Independent Forensic Audit Verdict & Conformance Parity
+## 2. Independent Forensic Audit Verdict & Conformance Parity (v2)
 
 ### 2.1 Forensic Integrity Checklist
 
 | Audit Check | Python (`python/`) | Rust (`rust/`) | Evidence |
 |---|---|---|---|
-| **Verbatim Schema Bundle** | PASS | PASS | `diff -q shared/rosdistro_cache_3.schema.json python/src/rosdistro_mcp/schemas/rosdistro_cache_3.schema.json` and `diff -q shared/rosdistro_cache_3.schema.json rust/schemas/rosdistro_cache_3.schema.json` both exit `0`. |
-| **Strict Draft 2020-12 Pre-Index Validation** | PASS | PASS | Python: `Draft202012Validator` (`validation.py`) runs in `load_and_validate_cache_bytes` before `ingest_distro_cache`. Rust: `jsonschema` 0.64 (`default-features = false`, `Draft::Draft202012`, `schema.rs`) validates parsed `serde_json::Value` before `build_distro_catalog`. |
-| **Zero Stubs / Skipped Assertions** | PASS | PASS | Full-tree grep for `skip`, `xfail`, `#[ignore]`, `todo!`, `unimplemented!`, `NotImplementedError`, `stub`, `mock`, `FIXME`, `HACK` found zero stubs or skipped tests in either tree. |
-| **100% Offline Queries (Zero External Network Calls)** | PASS | PASS | Network clients (`httpx` in `loader.py`, `reqwest` with `rustls` in `ingest.rs`) are strictly confined to `--index-url` cache loading/polling. `urls.py` / `urls.rs` perform pure deterministic string synthesis. |
-| **Pluggable Search Abstraction** | PASS | PASS | Python defines `SearchBackend` and `SearchScorer` `Protocol`s (`scoring.py`). Rust defines `trait SearchBackend: Send + Sync` (`search/mod.rs`) implemented by `TantivySearchBackend`. |
-| **Container Packaging (Static Audit)** | PASS | PASS | Both `Dockerfile` + `.dockerignore` files exist, use 2-stage non-root builds, and bind port `8000`. `ldd rust/target/release/rosdistro-mcp` confirms only `libc.so.6`, `libm.so.6`, `libgcc_s.so.1` (zero OpenSSL — compatible with `gcr.io/distroless/cc-debian12:nonroot`). *Note: `docker build` was intentionally not executed inside the sandbox.* |
-| **Compiler / Test Hygiene** | PASS | PASS | Python: `21 passed in 4.16s` (`0` skipped). Rust: `13 passed; 0 failed; 0 ignored` across unit + 5 integration suites, and `RUSTFLAGS="-D warnings" cargo check --all-targets` passes cleanly. |
+| **Verbatim `b401eecc` Schema Bundle** | PASS | PASS | `diff -q shared/rosdistro_cache_3.schema.json python/src/rosdistro_mcp/schemas/rosdistro_cache_3.schema.json` and `diff -q shared/rosdistro_cache_3.schema.json rust/schemas/rosdistro_cache_3.schema.json` both exit `0`. |
+| **Strict Format 3 JSON+Zstd Only (`window_log >= 27`)** | PASS | PASS | Python (`validation.py`, `loader.py`): decodes `.json`/`.json.zst` with `max_window_size = 1 << 28` (`zstandard`) / `window_log_max=27` (3.14+ stdlib); explicitly rejects gzip magic (`\x1f\x8b`) and `.yaml`/`.yaml.gz` Format 3 inputs (`PyYAML` kept strictly for `index-v4.yaml`). Rust (`cache_format.rs`, `ingest.rs`): streams `zstd::stream::read::Decoder` with `window_log_max(28)` into `serde_json::from_reader`, explicitly rejects `.yaml`/`.yaml.gz`/`.gz` and gzip magic (`serde-saphyr` stripped of `huge_documents` and restricted to `index-v4.yaml`). |
+| **No Legacy Truncation Regex** | PASS | PASS | Grep for `Truncated content at` across `python/src` and `rust/src` returned zero matches; both read structured `_truncation` maps (`kept_lines`, `total_lines`) exclusively (`ingestion.py`, `ingest.rs`). Rust removed the `regex` crate entirely. |
+| **Strict Draft 2020-12 Pre-Index Validation** | PASS | PASS | Python `Draft202012Validator` (`validation.py`) runs before `ingest_distro_cache`; Rust `jsonschema` 0.64 (`default-features = false`, `Draft::Draft202012`, `schema.rs`) validates parsed `serde_json::Value` before `build_distro_catalog`. Both reject all 9 invalid fixtures including `legacy_yaml_cache.yaml.gz`, `empty_distribution_file.json`, `empty_pkg_key.json`, `invalid_truncation.json`, and `missing_package_path.json`. |
+| **Zero Stubs / Skipped Assertions** | PASS | PASS | Full-tree grep for `pytest.mark.skip`, `xfail`, `#[ignore]`, `todo!`, `unimplemented!`, `NotImplementedError`, `FIXME`, `HACK` found zero matches across both source and test trees. |
+| **100% Offline Queries (Zero Query-Time Network)** | PASS | PASS | `httpx` (`loader.py`) and `reqwest`+`rustls` (`ingest.rs`) are strictly confined to `--index-url` cache polling. `urls.py` / `urls.rs` perform pure deterministic URL synthesis. |
+| **Pluggable Search Abstraction** | PASS | PASS | Python: `SearchBackend` & `SearchScorer` protocols (`scoring.py`). Rust: `trait SearchBackend: Send + Sync` (`search/mod.rs`) implemented by 5-index `TantivySearchBackend`. |
+| **Container Packaging & Linkage (Static Audit)** | PASS | PASS | Both 2-stage non-root Dockerfiles set `ROSDISTRO_MCP_HOST=0.0.0.0` / `ROSDISTRO_MCP_PORT=8000`; `rust/Dockerfile` fixed Cargo fingerprint invalidation and verifies `--help` in builder. `ldd rust/target/release/rosdistro-mcp` links solely `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` (zero OpenSSL — compatible with `gcr.io/distroless/cc-debian12:nonroot`). *Note: `docker build` is deferred to the coordinator's post-audit host verification.* |
+| **Compiler / Test Hygiene** | PASS | PASS | Python: `22 passed in 5.48s` (`0` skipped). Rust: `15 passed; 0 failed; 0 ignored` (`2.40s` exec) + `RUSTFLAGS="-D warnings" cargo check --all-targets` passes cleanly. |
 
-### 2.2 Black-Box Conformance Parity (`shared/conformance/run_conformance.py`)
+### 2.2 Black-Box Conformance Parity (`shared/conformance/run_conformance.py`, v2)
 
-Both servers were tested freshly end-to-end against `shared/fixtures/` (5 distros: `humble`, `iron`, `jazzy`, `noetic`, `rolling`, including 5 invalid caches, golden parity assertions across 14 edge-case packages, 9 tools, 5 resources, 2 prompts, ETag hot-reload, corrupt-reload rejection, and `stdio` hygiene).
+Tested freshly against `shared/fixtures/` (5 Format 3 `.json`/`.json.zst` distros including self-describing metadata, `msg`/`srv`/`action` definitions, `launch_summaries`, `plugin_definitions`, structured `_truncation`, and `rosdep_resources`; **9** invalid fixtures including `legacy_yaml_cache.yaml.gz`; golden parity across all 13 tools, 7 resources, 3 prompts, and stateless pagination).
 
-| Conformance Suite | Coverage | Python Result & Time | Rust Result & Time | Rust Speedup |
+| Conformance Suite | v2 Coverage | Python Result & Time | Rust Result & Time | Rust Speedup |
 |---|---|---|---|---|
-| `validate` | Valid `--cache-dir`, valid `--index-url`, all 5 invalid fixtures rejected non-zero with `stderr`, HTTP fail-fast on invalid startup (8 CLI invocations) | **PASS** (`12.482s`) | **PASS** (`0.136s`) | **91.78x** |
-| `prebuild` | `--prebuild` artifact creation + fresh HTTP boot from `--prebuilt-path` + MCP `get_package` query | **PASS** (`3.204s`) | **PASS** (`0.379s`) | **8.45x** |
-| `http` | `/healthz`, `/readyz`, capability discovery, `list_distros` deduplication, 14-package golden parity, REP-149 conditions, docs, BFS deps depth 1–2, interfaces, filters, deprecation penalty, repos + `failed_source_repos`, cross-distro compare, 9 tool errors (`isError: true`), 5 resources + 2 missing-resource errors, 2 prompts | **PASS** (`2.103s`) | **PASS** (`0.366s`) | **5.75x** |
-| `reload` | `--index-url` default active ROS 2 filter, `If-None-Match` 304 polling, live hot reload (`snapshot_generation` bump + new `hot_reload_test_pkg`), corrupt cache rejection keeping last-good snapshot live + `/readyz` error reporting, `--distros all` with ROS 1 Noetic `docs_uri` | **PASS** (`6.825s`) | **PASS** (`3.755s`) | **1.82x** *(includes fixed sleep windows)* |
-| `stdio` | `--transport stdio` stdout JSON-RPC hygiene + `list_tools`, `list_distros`, `get_package`, `read_resource`, `get_prompt` | **PASS** (`1.794s`) | **PASS** (`0.159s`) | **11.28x** |
-| **Total (5 / 5 Suites)** | **Full `shared/mcp_contract.md` verification** | **PASS (`26.408s`)** | **PASS (`4.795s`)** | **5.51x** |
+| `validate` | Valid `--cache-dir`, valid `--index-url`, all **9** invalid fixtures rejected non-zero with `stderr` (incl. legacy `.yaml.gz`, `empty_pkg_key`, `missing_package_path`, `invalid_truncation`, `empty_distribution_file`), HTTP fail-fast on invalid startup | **PASS** (`24.952s`) | **PASS** (`0.203s`) | **122.92x** |
+| `prebuild` | `--prebuild` artifact creation (v2 schema/format) + fresh HTTP boot from `--prebuilt-path` + MCP queries (`get_package`, `get_interface_details`, `search_plugins`, `get_system_dependency`) | **PASS** (`3.018s`) | **PASS** (`0.491s`) | **6.15x** |
+| `http` | `/healthz`, `/readyz`, 13 tools / 7 resources / 3 prompts discovery, `.json`/`.json.zst` deduplication, golden parity (14 packages + plugin XML + launch summaries + interface defs + `_truncation`), stateless offset pagination across all paginated tools, `get_interface_details`, `search_plugins`, `search_system_dependencies`, `get_system_dependency` (`*` wildcard OS/version fallback), error semantics (`isError: true`), 7 resources + missing-resource errors, 3 prompts | **PASS** (`2.386s`) | **PASS** (`0.532s`) | **4.48x** |
+| `reload` | `--index-url` default active ROS 2 filter, `*.yaml.gz -> *-extended-cache.json.zst` derivation, `If-None-Match` 304 polling, live `.json.zst` hot reload (`snapshot_generation` bump), corrupt reload rejection keeping last-good snapshot live, `--distros all` with ROS 1 Noetic `docs_uri` | **PASS** (`6.887s`) | **PASS** (`3.807s`) | **1.81x** *(fixed sleep windows)* |
+| `stdio` | `--transport stdio` stdout JSON-RPC hygiene + tools, resources, prompts | **PASS** (`1.637s`) | **PASS** (`0.192s`) | **8.53x** |
+| **Total (5 / 5 Suites)** | **Full v2 `shared/mcp_contract.md` verification** | **PASS (`38.880s`)** | **PASS (`5.225s`)** | **7.44x** |
 
 ---
 
-## 3. Apples-to-Apples 3,000-Package Benchmark
+## 3. Apples-to-Apples 3,000-Package `.json.zst` (`window_log=27`) Benchmark
 
 ### 3.1 Test Environment & Shared Dataset Provenance
 
 - **Host**: Linux `7.1.6-1rodete1-amd64` (`x86_64`), 24 CPU cores
 - **Toolchains**: Python `3.13.18` (`.venv`), `rustc 1.96.1` / `cargo 1.96.1` (`--release`, `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`)
-- **Dataset**: Generated once into `/tmp/distro_mcp_bench_3k` via `shared/fixtures/generate_scaled_fixtures.py --packages-per-distro 1000 --validate` and shared unmodified between sequential runs:
-  - `humble-extended-cache.yaml.gz`: 1,000 packages, 411 repos (`112.3 KiB` gzip / `2,439,897 B` uncompressed YAML)
-  - `jazzy-extended-cache.yaml.gz`: 1,000 packages, 432 repos (`113.6 KiB` gzip / `2,459,950 B` uncompressed YAML)
-  - `rolling-extended-cache.yaml.gz`: 1,000 packages, 414 repos (`113.1 KiB` gzip / `2,447,412 B` uncompressed YAML)
-  - **Total**: **3,000 packages**, **1,257 repositories**, `347,970 B` (`339.8 KiB`) on disk gzipped (incl. `index-v4.yaml`), `7,347,259 B` (`7.01 MiB`) uncompressed YAML.
-- **Harness Command**: `shared/conformance/run_benchmark.py --scaled-dir /tmp/distro_mcp_bench_3k --packages-per-distro 1000 --iterations 100`, run sequentially (Python first, then Rust). All tool latencies measure **full end-to-end Streamable HTTP + JSON-RPC + MCP client round-trip times** over `127.0.0.1`.
+- **Dataset**: Generated once into `/tmp/distro_mcp_bench_v2_3k` via `shared/fixtures/generate_scaled_fixtures.py --packages-per-distro 1000 --validate` and shared unmodified between sequential runs:
+  - `humble-extended-cache.json.zst`: 1,000 packages, 411 repos, 40 rosdep keys (`102,626 B` / `100.2 KiB` zst; `3,526,400 B` / `3.36 MiB` uncompressed JSON)
+  - `jazzy-extended-cache.json.zst`: 1,000 packages, 432 repos, 40 rosdep keys (`102,125 B` / `99.7 KiB` zst; `3,536,934 B` / `3.37 MiB` uncompressed JSON)
+  - `rolling-extended-cache.json.zst`: 1,000 packages, 414 repos, 40 rosdep keys (`102,826 B` / `100.4 KiB` zst; `3,538,614 B` / `3.37 MiB` uncompressed JSON)
+  - **Total**: **3,000 packages**, **1,257 repositories**, **120 rosdep entries** (40/distro), plus interface definitions, launch summaries, pluginlib XMLs, and `_truncation` metadata: `307,577 B` (`300.4 KiB`) across the 3 `.json.zst` files (`308,366 B` / `301.1 KiB` incl. `index-v4.yaml`) vs. `10,601,948 B` (`10.11 MiB`) uncompressed JSON (**34.5x** Zstandard compression ratio).
+- **Harness Command**: `shared/conformance/run_benchmark.py --scaled-dir /tmp/distro_mcp_bench_v2_3k --packages-per-distro 1000 --iterations 100`, run sequentially (Python first, then Rust). All latencies measure **full end-to-end Streamable HTTP + JSON-RPC + MCP client round-trip times** over `127.0.0.1`.
 
 ### 3.2 Startup, Prebuild, Disk Footprint & Memory (`VmRSS`)
 
 | Metric | Python (`python/`) | Rust (`rust/`) | Advantage (Rust vs. Python) |
 |---|---|---|---|
-| **Cold startup to `/readyz` (`200`)** | `6.1607 s` | `0.9793 s` | **6.29x faster** |
-| **Cold steady-state memory (`VmRSS`)** | `147.70 MiB` | `95.02 MiB` | **35.7% lower** (`1.55x` less RAM) |
-| **`--prebuild` compile time** | `6.4154 s` | `1.0423 s` | **6.16x faster** |
-| **Prebuilt artifact size on disk** | `21.676 MiB` (`22,728,704 B`) | `1.123 MiB` (`1,177,849 B`) | **19.30x smaller** |
-| **Prebuilt startup to `/readyz` (`200`)** | `1.3849 s` | `0.1663 s`\* | **8.33x faster** |
-| **Prebuilt steady-state memory (`VmRSS`)** | `96.31 MiB` | `43.59 MiB` | **54.7% lower** (`2.21x` less RAM) |
+| **Cold startup to `/readyz` (`200`)** | `6.4497 s` | `0.9724 s` | **6.63x faster** |
+| **Cold steady-state memory (`VmRSS`)** | `151.72 MiB` | `102.17 MiB` | **32.7% lower** (`1.48x` less RAM) |
+| **`--prebuild` compile time** | `6.6017 s` | `1.1378 s` | **5.80x faster** |
+| **Prebuilt artifact size on disk** | `26.195 MiB` (`27,467,776 B`) | `1.466 MiB` (`1,537,471 B`) | **17.87x smaller** |
+| **Prebuilt startup to `/readyz` (`200`)** | `1.2315 s` | `0.1667 s`\* | **7.39x faster** |
+| **Prebuilt steady-state memory (`VmRSS`)** | `99.00 MiB` | `45.52 MiB` | **54.0% lower** (`2.17x` less RAM) |
 
-*\*Note on prebuilt startup timing*: `run_conformance.py:wait_for_readyz` polls `GET /readyz` every `0.15s` (150 ms). Rust's measured `0.1663s` is bounded by the first poll sleep interval after process spawn (actual internal load of `snapshot.postcard.zst` + mmap Tantivy is well under 50 ms), whereas Python's `1.3849s` reflects Python interpreter startup + `mcp`/`starlette`/`uvicorn`/`catkin_pkg` module imports.
+*\*Note on prebuilt startup timing*: `run_conformance.py:wait_for_readyz` polls `GET /readyz` every `0.15s` (150 ms). Rust's measured `0.1667s` is bounded by the first poll sleep interval after process spawn, whereas Python's `1.2315s` reflects Python interpreter startup + `mcp`/`starlette`/`uvicorn`/`catkin_pkg` module imports.
 
-### 3.3 MCP Tool Query Latency — Prebuilt Server (`100` iterations each)
+### 3.3 v1 (`.yaml.gz`, 9 Tools) vs. v2 (`.json.zst`, 13 Tools) Impact Callout
+
+Switching Format 3 from `.yaml.gz` to `.json.zst` (`window_log=27`) while expanding raw dataset size by **`+44.3%`** (`7.01 → 10.11 MiB` uncompressed), adding strict inner `$defs/distribution_file` validation, parsing pluginlib XMLs, indexing 120 rosdep records, and expanding from 3 to 5 full-text indexes per distro yielded dramatic net efficiency wins:
+
+| Dimension (3,000-Pkg Benchmark) | v1 (`.yaml.gz`, 9 Tools) | v2 (`.json.zst`, 13 Tools) | v1 → v2 Delta |
+|---|---|---|---|
+| **Raw uncompressed dataset (3 distros)** | `7.01 MiB` (`7,347,259 B` YAML) | `10.11 MiB` (`10,601,948 B` JSON) | **`+44.3%`** richer payload |
+| **Compressed dataset dir on disk** | `339.8 KiB` (`347,970 B` `.yaml.gz`) | `301.1 KiB` (`308,366 B` `.json.zst`) | **`-11.4%`** smaller on disk (`34.5x` zstd ratio) |
+| **Rust cold startup (`/readyz`)** | `0.9793 s` | **`0.9724 s`** | **`-0.7%`** *(faster despite +44% data & 5 vs. 3 indexes!)* |
+| **Python cold startup (`/readyz`)** | `6.1607 s` | `6.4497 s` | `+4.7%` *(JSON+zstd absorbed almost all schema/index growth)* |
+| **Rust `--prebuild` time / size** | `1.0423 s` / `1.123 MiB` | `1.1378 s` / `1.466 MiB` | `+9.2%` time / `+30.5%` size (`+351 KiB`) |
+| **Python `--prebuild` time / size** | `6.4154 s` / `21.676 MiB` | `6.6017 s` / `26.195 MiB` | `+2.9%` time / `+20.8%` size (`+4.52 MiB`) |
+| **Rust prebuilt steady-state VmRSS** | `43.59 MiB` | `45.52 MiB` | `+4.4%` (`+1.93 MiB`) |
+| **Python prebuilt steady-state VmRSS** | `96.31 MiB` | `99.00 MiB` | `+2.8%` (`+2.69 MiB`) |
+| **Rust `get_package_dependencies` p95** | `7.627 ms` *(unpaginated)* | **`4.030 ms`** *(`limit=100` default)* | **`-47.2%`** tail latency (stateless pagination win) |
+| **Python `get_package_dependencies` p95** | `11.269 ms` *(unpaginated)* | **`7.095 ms`** *(`limit=100` default)* | **`-37.0%`** tail latency (stateless pagination win) |
+
+### 3.4 MCP Tool Query Latency — Prebuilt Server (`100` iterations each, 6 Tools)
 
 | MCP Tool | Python p50 / p95 / mean (`min`–`max`) | Rust p50 / p95 / mean (`min`–`max`) | Speedup (p50 / p95 / mean) |
 |---|---|---|---|
-| `search_packages` | `9.768` / `12.080` / `8.682 ms` (`4.486`–`12.966`) | `2.969` / `3.984` / `3.036 ms` (`2.176`–`5.097`) | **3.29x** / **3.03x** / **2.86x** |
-| `get_package` | `4.609` / `5.531` / `4.666 ms` (`3.789`–`6.499`) | `2.022` / `2.349` / `2.053 ms` (`1.792`–`2.679`) | **2.28x** / **2.35x** / **2.27x** |
-| `get_package_dependencies` | `5.055` / `11.269` / `6.564 ms` (`3.649`–`13.567`) | `2.511` / `7.627` / `3.803 ms` (`1.811`–`8.864`) | **2.01x** / **1.48x** / **1.73x** |
-| `search_interfaces` | `3.902` / `4.782` / `4.033 ms` (`3.371`–`5.206`) | `2.586` / `3.099` / `2.626 ms` (`2.068`–`3.495`) | **1.51x** / **1.54x** / **1.54x** |
+| `search_packages` | `8.182` / `10.050` / `7.356 ms` (`3.538`–`10.672`) | `2.517` / `3.140` / `2.564 ms` (`1.949`–`3.516`) | **3.25x** / **3.20x** / **2.87x** |
+| `get_package` | `3.287` / `3.842` / `3.378 ms` (`3.096`–`4.224`) | `1.970` / `2.300` / `2.004 ms` (`1.761`–`2.553`) | **1.67x** / **1.67x** / **1.69x** |
+| `get_package_dependencies` | `3.423` / `7.095` / `4.532 ms` (`3.000`–`9.154`) | `2.036` / `4.030` / `2.593 ms` (`1.719`–`4.628`) | **1.68x** / **1.76x** / **1.75x** |
+| `search_interfaces` | `3.336` / `4.014` / `3.442 ms` (`3.104`–`4.344`) | `2.385` / `2.870` / `2.373 ms` (`1.851`–`3.303`) | **1.40x** / **1.40x** / **1.45x** |
+| `search_plugins` *(v2)* | `3.574` / `4.716` / `3.733 ms` (`3.042`–`5.136`) | `1.920` / `2.728` / `2.053 ms` (`1.692`–`3.119`) | **1.86x** / **1.73x** / **1.82x** |
+| `search_system_dependencies` *(v2)* | `3.410` / `4.339` / `3.592 ms` (`3.070`–`4.889`) | `1.840` / `2.418` / `1.956 ms` (`1.693`–`2.892`) | **1.85x** / **1.79x** / **1.84x** |
 
-### 3.4 MCP Tool Query Latency — Cold-Started Server (`100` iterations each)
+### 3.5 MCP Tool Query Latency — Cold-Started Server (`100` iterations each, 6 Tools)
 
 | MCP Tool | Python p50 / p95 / mean (`min`–`max`) | Rust p50 / p95 / mean (`min`–`max`) | Speedup (p50 / p95 / mean) |
 |---|---|---|---|
-| `search_packages` | `9.770` / `12.238` / `8.765 ms` (`4.430`–`15.817`) | `2.946` / `3.596` / `2.973 ms` (`2.226`–`3.915`) | **3.32x** / **3.40x** / **2.95x** |
-| `get_package` | `4.255` / `5.561` / `4.395 ms` (`3.557`–`6.188`) | `2.108` / `2.937` / `2.213 ms` (`1.824`–`3.419`) | **2.02x** / **1.89x** / **1.99x** |
-| `get_package_dependencies` | `5.311` / `11.721` / `7.031 ms` (`4.015`–`12.884`) | `2.746` / `7.665` / `4.104 ms` (`2.021`–`9.524`) | **1.93x** / **1.53x** / **1.71x** |
-| `search_interfaces` | `4.600` / `5.827` / `4.719 ms` (`3.839`–`6.411`) | `2.463` / `2.897` / `2.488 ms` (`1.996`–`3.434`) | **1.87x** / **2.01x** / **1.90x** |
+| `search_packages` | `8.378` / `10.457` / `7.627 ms` (`3.735`–`11.443`) | `2.636` / `3.107` / `2.612 ms` (`1.956`–`3.457`) | **3.18x** / **3.37x** / **2.92x** |
+| `get_package` | `3.612` / `4.412` / `3.675 ms` (`3.227`–`4.584`) | `1.907` / `2.251` / `1.943 ms` (`1.725`–`2.594`) | **1.89x** / **1.96x** / **1.89x** |
+| `get_package_dependencies` | `3.965` / `8.761` / `5.169 ms` (`3.248`–`10.302`) | `1.984` / `4.260` / `2.636 ms` (`1.727`–`4.879`) | **2.00x** / **2.06x** / **1.96x** |
+| `search_interfaces` | `3.444` / `4.137` / `3.538 ms` (`3.131`–`4.585`) | `2.424` / `2.924` / `2.441 ms` (`1.862`–`3.342`) | **1.42x** / **1.41x** / **1.45x** |
+| `search_plugins` *(v2)* | `3.469` / `4.941` / `3.720 ms` (`3.058`–`5.449`) | `1.945` / `2.672` / `2.050 ms` (`1.716`–`2.990`) | **1.78x** / **1.85x** / **1.81x** |
+| `search_system_dependencies` *(v2)* | `3.632` / `4.532` / `3.698 ms` (`3.179`–`5.462`) | `1.930` / `2.333` / `2.007 ms` (`1.706`–`2.645`) | **1.88x** / **1.94x** / **1.84x** |
 
 **Latency Observations**:
-- Both servers exhibit remarkably flat latencies between cold-started and prebuilt modes (Python serves read-only `mmap` SQLite in both modes; Rust's `MmapDirectory` matches in-RAM Tantivy within ~0.1 ms).
-- Because the benchmark harness uses the Python `mcp` Streamable HTTP client over loopback TCP, ~1.5–1.8 ms of every measurement is client-side HTTP + JSON-RPC overhead; pure server-side compute for Rust `get_package` and `search_packages` is sub-millisecond to ~1.2 ms.
-- Both implementations show a bimodal distribution on `get_package_dependencies` (`p50` 2.5–5.1 ms vs. `p95` 7.6–11.3 ms) because 1/3 of iterations traverse reverse depth-2 dependants of `std_msgs` (which has hundreds of dependants in the 1,000-package `rolling` graph and produces a large JSON response).
+- Both servers deliver sub-4 ms p50 latencies on all single-entity, dependency, interface, plugin, and rosdep tools — and both show near-identical performance between cold-started and prebuilt modes.
+- Because the benchmark client uses Python's `mcp` Streamable HTTP client over loopback TCP (~1.5–1.7 ms fixed round-trip floor), Rust's server-side execution for `get_package`, `search_plugins`, and `search_system_dependencies` is sub-millisecond (`p50` 1.84–1.97 ms end-to-end).
 
 ---
 
-## 4. Search Quality: Side-by-Side Top-5 Results on All 8 Canonical ROS Queries
+## 4. Search Quality: Side-by-Side Top-5 Results on All 8 Canonical ROS Queries (v2)
 
-Executed against `rolling` inside the 3,000-package scaled dataset (1,000 packages in `rolling`, combining canonical ROS packages with ~972 synthetic domain packages designed to create realistic BM25 competition). Scores are implementation-specific (not directly comparable numerically across SQLite FTS5 vs. Tantivy); ordering and separation margins are what matter.
+Executed against `rolling` inside the 3,000-package v2 dataset (1,000 packages in `rolling` with enriched interface definitions, launch summaries, and pluginlib XMLs indexed into BM25). Scores are engine-specific (SQLite FTS5 vs. Tantivy); ordering and separation margins are what matter.
 
-| # | Canonical Query | Python (`SQLite FTS5 + RosQualityScorer`) Top-5 | Rust (`Tantivy + ROS Quality`) Top-5 |
+| # | Canonical Query | Python (`SQLite FTS5 v2 + RosQualityScorer`) Top-5 | Rust (`Tantivy v2 + ROS Quality`) Top-5 |
 |---|---|---|---|
-| 1 | **`lidar slam`** | 1. **`slam_toolbox`** (`23.8461`)<br>2. `slam_suite_0233_msgs` (`21.1937`)<br>3. `slam_suite_0361_msgs` (`21.0138`)<br>4. `slam_suite_0009_msgs` (`20.9083`)<br>5. `slam_suite_0273_msgs` (`20.9083`) | 1. **`slam_toolbox`** (`65.9612`)<br>2. `slam_suite_0273_bringup` (`65.2224`)<br>3. `slam_suite_0009_bringup` (`64.5290`)<br>4. `slam_suite_0201_ros` (`60.2353`)<br>5. `slam_suite_0033` (`56.1156`) |
-| 2 | **`apriltag fiducial`** | 1. **`apriltag_ros`** (`23.4450`)<br>2. `vision_suite_0203_msgs` (`18.8767`)<br>3. `vision_suite_0315_msgs` (`18.7863`)<br>4. `vision_suite_0131_msgs` (`18.7036`)<br>5. `vision_suite_0379_msgs` (`18.6919`) | 1. **`apriltag_ros`** (`158.2145`)<br>2. `vision_suite_0179` (`51.0496`)<br>3. `vision_suite_0067` (`48.7892`)<br>4. `vision_suite_0347` (`48.6950`)<br>5. `vision_suite_0203_msgs` (`47.4930`) |
-| 3 | **`nav2 planner`** | 1. **`nav2_planner`** (`75.2577`)<br>2. `nav2_core` (`54.5015`)<br>*(strict AND: 2 total hits)* | 1. **`nav2_planner`** (`211.8464`)<br>2. `nav2_msgs` (`119.9287`)<br>3. `nav2_core` (`105.9261`)<br>4. `nav2_bt_navigator` (`96.5035`)<br>5. `nav2_bringup` (`96.4336`) |
-| 4 | **`differential drive controller`** | 1. **`diff_drive_controller`** (`19.1602`)<br>2. `control_suite_0221_msgs` (`15.8575`)<br>3. `control_suite_0141_msgs` (`15.8561`)<br>4. `control_suite_0045_msgs` (`15.8411`)<br>5. `control_suite_0285_msgs` (`15.7221`) | 1. **`diff_drive_controller`** (`177.4745`)<br>2. **`controller_interface`** (`112.6098`)<br>3. `control_suite_0045_ros` (`71.3489`)<br>4. `control_suite_0285_bringup` (`68.5558`)<br>5. `control_suite_0141_bringup` (`68.3919`) |
-| 5 | **`pointcloud laser scan`** | 1. **`sensor_msgs`** (`30.3808`)<br>2. `lidar_suite_0220_msgs` (`22.6819`)<br>3. `lidar_suite_0380_msgs` (`22.5026`)<br>4. `lidar_suite_0172_msgs` (`22.3942`)<br>5. `lidar_suite_0260_msgs` (`22.2134`) | 1. **`sensor_msgs`** (`118.1638`)<br>2. **`pointcloud_to_laserscan`** (`104.1444`, `released: false`)<br>3. `lidar_suite_0220_msgs` (`50.9740`)<br>4. `lidar_suite_0380_msgs` (`50.6348`)<br>5. `lidar_suite_0172_msgs` (`50.4632`) |
-| 6 | **`camera calibration`** | 1. **`camera_calibration`** (`39.5129`)<br>2. **`image_proc`** (`19.3341`)<br>3. `vision_suite_0203_msgs` (`15.4854`)<br>4. `vision_suite_0315_msgs` (`15.4102`)<br>5. `vision_suite_0131_msgs` (`15.3415`) | 1. **`camera_calibration`** (`204.9654`)<br>2. **`image_proc`** (`72.0368`)<br>3. `vision_suite_0171_msgs` (`54.1882`)<br>4. `vision_suite_0387_msgs` (`54.0549`)<br>5. `vision_suite_0123_msgs` (`53.3984`) |
-| 7 | **`behavior tree navigation`** | 1. **`nav2_bt_navigator`** (`62.8027`)<br>*(strict AND: 1 total hit)* | 1. **`nav2_bt_navigator`** (`109.9973`)<br>2. `nav2_bringup` (`69.6047`)<br>3. `nav_msgs` (`52.8572`)<br>4. `desktop` (`36.2375`)<br>5. `nav2_msgs` (`30.1520`) |
-| 8 | **`tf2 transforms`** | 1. **`tf2_ros`** (`118.7407`)<br>2. `legacy_tf_bridge` (`26.5823`, `deprecated: true`) | 1. **`tf2_ros`** (`244.0240`)<br>2. `legacy_tf_bridge` (`41.1678`, `deprecated: true`)<br>3. `desktop` (`36.1488`) |
+| 1 | **`lidar slam`** | 1. **`slam_toolbox`** (`23.8921`)<br>2. `slam_suite_0233_msgs` (`21.2045`)<br>3. `slam_suite_0361_msgs` (`21.0244`)<br>4. `slam_suite_0009_msgs` (`20.9189`)<br>5. `slam_suite_0273_msgs` (`20.9189`) | 1. **`slam_toolbox`** (`71.3784`)<br>2. `slam_suite_0273_bringup` (`69.5833`)<br>3. `slam_suite_0009_bringup` (`68.8435`)<br>4. `slam_suite_0201_ros` (`64.2627`)<br>5. `slam_suite_0033` (`60.3136`) |
+| 2 | **`apriltag fiducial`** | 1. **`apriltag_ros`** (`23.4602`)<br>2. `vision_suite_0203_msgs` (`18.9541`)<br>3. `vision_suite_0315_msgs` (`18.8633`)<br>4. `vision_suite_0131_msgs` (`18.7803`)<br>5. `vision_suite_0379_msgs` (`18.7686`) | 1. **`apriltag_ros`** (`165.7064`)<br>2. `vision_suite_0179` (`54.2376`)<br>3. `vision_suite_0067` (`51.8360`)<br>4. `vision_suite_0347` (`51.7360`)<br>5. `vision_suite_0187` (`50.0685`) |
+| 3 | **`nav2 planner`** | 1. **`nav2_planner`** (`61.1145`)<br>2. **`nav2_core`** (`40.2611`)<br>3. `nav_suite_0130_core` (`24.9127`)<br>4. `nav_suite_0370_core` (`24.8317`)<br>5. `nav_suite_0290_core` (`24.3858`) | 1. **`nav2_planner`** (`215.8131`)<br>2. `nav2_msgs` (`129.6938`)<br>3. `nav2_bringup` (`108.2501`)<br>4. **`nav2_core`** (`105.9261`)<br>5. `nav2_bt_navigator` (`96.5035`) |
+| 4 | **`differential drive controller`** | 1. **`diff_drive_controller`** (`19.5378`)<br>2. `control_suite_0221_msgs` (`15.7260`)<br>3. `control_suite_0141_msgs` (`15.7246`)<br>4. `control_suite_0045_msgs` (`15.7097`)<br>5. `control_suite_0285_msgs` (`15.5917`) | 1. **`diff_drive_controller`** (`188.4839`)<br>2. **`controller_interface`** (`112.6098`)<br>3. `control_suite_0045_ros` (`71.3489`)<br>4. `control_suite_0285_bringup` (`68.5558`)<br>5. `control_suite_0141_bringup` (`68.3919`) |
+| 5 | **`pointcloud laser scan`** | 1. **`sensor_msgs`** (`30.5102`)<br>2. `lidar_suite_0220_msgs` (`22.7373`)<br>3. `lidar_suite_0380_msgs` (`22.5576`)<br>4. `lidar_suite_0172_msgs` (`22.4490`)<br>5. `lidar_suite_0260_msgs` (`22.2677`) | 1. **`sensor_msgs`** (`129.1684`)<br>2. **`pointcloud_to_laserscan`** (`112.1703`, `released: false`)<br>3. `lidar_suite_0220_msgs` (`52.8192`)<br>4. `lidar_suite_0380_msgs` (`52.4678`)<br>5. `lidar_suite_0172_msgs` (`52.2900`) |
+| 6 | **`camera calibration`** | 1. **`camera_calibration`** (`39.5488`)<br>2. **`image_proc`** (`19.4181`)<br>3. `vision_suite_0203_msgs` (`15.5562`)<br>4. `vision_suite_0315_msgs` (`15.4807`)<br>5. `vision_suite_0131_msgs` (`15.4117`) | 1. **`camera_calibration`** (`204.9654`)<br>2. **`image_proc`** (`72.0368`)<br>3. `vision_suite_0171_msgs` (`55.9452`)<br>4. `vision_suite_0387_msgs` (`55.8076`)<br>5. `vision_suite_0123_msgs` (`55.1299`) |
+| 7 | **`behavior tree navigation`** | 1. **`nav2_bt_navigator`** (`63.5375`)<br>*(strict AND: 1 total hit)* | 1. **`nav2_bt_navigator`** (`109.9973`)<br>2. `nav2_bringup` (`69.6047`)<br>3. `nav_msgs` (`52.8572`)<br>4. `desktop` (`36.2375`)<br>5. `nav2_msgs` (`30.1520`) |
+| 8 | **`tf2 transforms`** | 1. **`tf2_ros`** (`119.1946`)<br>2. `legacy_tf_bridge` (`26.7026`, `deprecated: true`) | 1. **`tf2_ros`** (`244.0240`)<br>2. `legacy_tf_bridge` (`41.1678`, `deprecated: true`)<br>3. `desktop` (`36.1488`) |
 
 ### Search Quality Takeaways
-- **100% #1 Precision Parity**: Both engines place the exact canonical ROS package #1 on all 8 queries (`slam_toolbox`, `apriltag_ros`, `nav2_planner`, `diff_drive_controller`, `sensor_msgs`, `camera_calibration`, `nav2_bt_navigator`, `tf2_ros`) and strongly penalize deprecated `legacy_tf_bridge` (`0.35x` multiplier: 4.5x behind `tf2_ros` in Python, 5.9x behind in Rust).
-- **Stronger Top-2/Top-5 Recall in Rust**: Rust's per-term `DisjunctionMaxQuery` (`Occur::Should`, `6.0x` name boost) plus gentler quality multiplier gives noticeably better #2–#5 agent discovery on `"pointcloud laser scan"` (surfacing unreleased `pointcloud_to_laserscan` at #2 with `104.14` vs. `50.97` for synthetic packages), `"differential drive controller"` (surfacing `controller_interface` at #2), and `"nav2 planner"` / `"behavior tree navigation"` (surfacing the rest of the `navigation2` stack in slots #2–#5).
-- **Higher Strictness in Python**: Python's AND-first query strategy (`DEC-PY-003`) prevents low-relevance noise on narrow queries (`"nav2 planner"` returns only 2 exact hits), and its `porter unicode61` stemmer + prefix `*` gives stronger morphological matching (e.g., plural/stem variations) out of the box. Conversely, its heavier `released` + `dependants` quality bonus allowed synthetic released `lidar_suite_*_msgs` packages to outrank unreleased `pointcloud_to_laserscan`.
+- **100% #1 Precision Parity**: Both engines rank the exact canonical ROS package #1 on all 8 queries and strongly demote deprecated `legacy_tf_bridge` (`0.35x` multiplier: 4.5x behind `tf2_ros` in Python, 5.9x behind in Rust).
+- **Enriched v2 Content Indexing Visible in Practice**: On `"nav2 planner"`, Python jumped from 2 hits in v1 to 5 hits in v2 because `packages_fts` now indexes parsed pluginlib XML exports (`nav2_core::GlobalPlanner` in `nav_suite_*_core`), while Rust also boosted `nav2_bringup` into #3 via its indexed launch summaries (`navigation_launch.py` referencing `nav2_planner`).
+- **Stronger Top-2/Top-5 Recall in Rust**: Rust's per-term `DisjunctionMaxQuery` + `6.0x` name weight + gentler quality multiplier continues to surface unreleased `pointcloud_to_laserscan` at #2 on `"pointcloud laser scan"` (`112.17` vs. `52.82`) and `controller_interface` at #2 on `"differential drive controller"`.
 
 ---
 
-## 5. Codebase, Packaging & Operational Footprint
+## 5. Codebase, Packaging & Operational Footprint (v2)
 
 | Metric | Python (`python/`) | Rust (`rust/`) | Notes |
 |---|---|---|---|
-| **Source Files / LOC (Total / Non-Blank / Non-Comment)** | `14` files — `4,325` / `3,845` / `3,775` LOC | `16` files — `6,421` / `5,896` / `5,696` LOC | Rust includes a native 677-LOC REP-127/140/149 `package.xml` parser (`package_xml.rs`) and explicit `rmcp` `ServerHandler` boilerplate (`1,347` LOC in `mcp.rs`). |
-| **Test Files / LOC (Total / Non-Blank)** | `7` files — `894` / `751` LOC (`21` tests) | `5` files — `717` / `653` LOC (`13` tests incl. 1 unit test in `src/`) | Both also pass the identical `1,063`-LOC black-box conformance harness. |
-| **Direct Runtime Dependencies** | **8** (`mcp`, `starlette`, `uvicorn`, `httpx`, `pydantic`, `PyYAML`, `jsonschema`, `catkin_pkg`) | **27** (`rmcp`, `axum`, `tokio`, `tantivy`, `serde-saphyr`, `jsonschema`, `quick-xml`, `reqwest`, `postcard`, `zstd`, `arc-swap`, etc.) | Python delegates XML/REP-149 parsing to `catkin_pkg` and search to stdlib `sqlite3` (FTS5). |
-| **Total Resolved Dependencies** | `45` installed packages in `.venv` (incl. dev `pytest`) | `388` crates in `Cargo.lock` (incl. dev + workspace root) | Rust compiles all crates statically into one ELF binary. |
-| **Runtime Artifact Size** | `.venv`: `89M` (`du -sh`, `77,591,726 B` apparent) + Python 3.13 runtime + `libyaml-0-2` | Single stripped binary: **`23.23 MiB`** (`24,358,056 B`) | Rust `target/` dev/release build cache is `6.8G` (discarded in multi-stage Docker build). |
-| **Dynamic Shared Libraries (`ldd`)** | Python interpreter + C extensions (`_yaml`, `_sqlite3`, etc.) | `libc.so.6`, `libm.so.6`, `libgcc_s.so.1` only (pure-Rust `rustls`) | Zero OpenSSL or C++ runtime linkage in Rust. |
-| **Dockerfile Stages & Runtime Base** | 2-stage (`python:3.13-slim` → `python:3.13-slim` + `libyaml-0-2`, non-root `rosdistro`, built-in `HEALTHCHECK`) | 2-stage (`rust:1-slim-bookworm` → `gcr.io/distroless/cc-debian12:nonroot`, no shell/curl, probe `/healthz` externally) | Both exclude tests/caches via `.dockerignore`. |
+| **Source Files / LOC (Total / Non-Blank / Non-Comment)** | `14` files — `5,874` / `5,279` / `5,196` LOC (`+35.8%` vs. v1) | `18` files — `8,687` / `8,034` / `7,768` LOC (`+35.3%` vs. v1) | Rust added `cache_format.rs` (`78 LOC`) and `plugin_xml.rs` (`241 LOC`), keeping the exact same `1.48x` LOC ratio as v1 (`Python` is `32.4%` smaller). |
+| **Test Files / LOC (Total / Non-Blank)** | `7` files — `1,202` / `1,026` LOC (`22` tests) | `5` files — `1,250` / `1,161` LOC (`15` tests incl. 1 unit test in `src/`) | Both also pass the identical `1,514`-LOC black-box v2 conformance harness. |
+| **Direct Runtime Dependencies** | **9** (`+1` vs. v1: added `zstandard>=0.22.0; python_version < '3.14'`) | **25** (**`-2` vs. v1**: removed `flate2` & `regex`, dropped `serde-saphyr/huge_documents`) | Clean break to JSON+zstd & structured `_truncation` actually *shrank* Rust's dependency tree. |
+| **Total Resolved Dependencies** | `46` installed packages in `.venv` (incl. dev `pytest`) | `383` crates in `Cargo.lock` (down from `388`) | Rust statically compiles all crates into one ELF binary. |
+| **Runtime Artifact Size** | `.venv`: `112M` (`du -sh`, `101,646,018 B` = `96.94 MiB` apparent) + Python 3.13 + `libyaml-0-2` | Single stripped binary: **`23.52 MiB`** (`24,661,144 B`, only `+0.29 MiB` / `+1.24%` vs. v1) | Rust is **4.12x** smaller than Python's `.venv` alone (before interpreter & OS packages). Rust `target/` dev/release cache is `14G` (discarded in multi-stage Docker build). |
+| **Dynamic Shared Libraries (`ldd`)** | Python interpreter + C extensions (`_yaml`, `_sqlite3`, `zstandard`) | `libgcc_s.so.1`, `libm.so.6`, `libc.so.6` only (pure-Rust `rustls`) | Zero OpenSSL or C++ runtime linkage in Rust. |
+| **Dockerfile Stages & Runtime Base** | 2-stage (`python:3.13-slim` → `python:3.13-slim` + `libyaml-0-2`, `ROSDISTRO_MCP_HOST=0.0.0.0`, non-root `rosdistro`, built-in `HEALTHCHECK`) | 2-stage (`rust:1-slim-bookworm` → `gcr.io/distroless/cc-debian12:nonroot`, `ROSDISTRO_MCP_HOST=0.0.0.0`, Cargo fingerprint fix + `--help` check in builder) | Both exclude tests/caches via `.dockerignore`. |
 
 ---
 
-## 6. Key Architectural & Decision Trade-Offs
+## 6. Key Architectural & Decision Trade-Offs (v2)
 
-Full rationale for each decision is recorded in [`DECISIONS.md`](DECISIONS.md):
+Full details in [`DECISIONS.md`](DECISIONS.md):
 
-1. **Storage & Prebuilt Architecture (`DEC-PY-002` vs. `DEC-RS-007`)**:
-   - Python's single immutable SQLite + FTS5 file is effortlessly inspectable with `sqlite3` CLI tools and accepts either a file or directory for `--prebuilt-path`, but costs **21.68 MiB** on disk for 3,000 packages.
-   - Rust's `postcard`+`zstd` snapshot + zero-doc-store `MmapDirectory` Tantivy layout shrinks the 3,000-package prebuilt artifact to **1.12 MiB** (19.3x smaller) and cuts steady-state RAM by **54.7%**, while requiring `--prebuilt-path` to be a directory.
-2. **ROS Spec Fidelity vs. Standalone Portability (`DEC-PY-009` vs. `DEC-RS-003` & `DEC-RS-001`)**:
-   - Python imports official `catkin_pkg` and PyYAML (`CSafeLoader`), giving 100% automatic alignment with upstream ROS tooling and per-package `InvalidPackage` fault isolation.
-   - Rust eliminates the Python runtime completely by implementing REP-127/140/149 in `quick-xml` (`package_xml.rs`) and parsing YAML anchors/aliases via `serde-saphyr 2.2` with strict boolean/leading-zero settings (`yaml_parse.rs`). Both passed 100% golden parity across all 5 fixture distros, though Rust requires manual updates if a future `package.xml` format 4 REP lands.
-3. **Concurrency & Zero-Downtime Hot Reload (`DEC-PY-005` vs. `DEC-RS-008`)**:
-   - Both implement transactional staged validation (never committing ETags/hashes unless every selected distro validates cleanly). Rust's `ArcSwap` provides completely lock-free request hot paths, while Python's `RLock` + `threading.local()` immutable SQLite connections + 1-generation grace window cleanly shields in-flight readers without blocking the asyncio loop (`asyncio.to_thread`).
-4. **Extensibility Toward Future Hybrid Search (`DEC-BASE-007`, `DEC-PY-004`, `DEC-RS-005`)**:
-   - Python exposes both `SearchBackend` and `SearchScorer` protocols, making Python ML/ONNX/SentenceTransformer reranking experiments trivial to plug in.
-   - Rust exposes `trait SearchBackend: Send + Sync`, enabling future `ort` (ONNX Runtime) + RRF hybrid backends with zero changes to MCP handlers or snapshots.
+1. **Storage & Prebuilt v2 Architecture (`DEC-PY-012` vs. `DEC-RS-015` / `DEC-RS-016`)**:
+   - Python's SQLite schema v2 separates large blobs (`package_docs`, `interface_contents`, `rosdep_raw`) from summary rows and adds `plugins_fts` + `rosdeps_fts` — clean, SQL-inspectable, and file-or-directory compatible at `26.195 MiB` for 3,000 packages.
+   - Rust's Prebuilt Format V2 (`PREBUILT_FORMAT_VERSION = 2`) keeps `launch_summary` and `rosdep` as compact JSON strings inside `snapshot.postcard.zst` (preserving exact polymorphic JSON round-trips) alongside 5 zero-doc-store `MmapDirectory` Tantivy indexes per distro at **`1.466 MiB`** (**17.87x smaller**).
+2. **Zstandard Streaming vs. Dual-Path Python Decoder (`DEC-PY-011` vs. `DEC-RS-013`)**:
+   - Rust streams `zstd::stream::read::Decoder` (`window_log_max(28)`) straight into `serde_json::from_reader` without buffering the full uncompressed document in RAM, while dropping `flate2` and `regex`.
+   - Python cleanly bridges Python `< 3.14` (`zstandard` `stream_reader` with `max_window_size = 1 << 28`) and future Python `3.14+` stdlib `compression.zstd` (`window_log_max=27`).
+3. **Resource Template MIME Fidelity (`DEC-PY-015` vs. `DEC-RS-004`)**:
+   - Rust dynamically serves `application/json` for `launch` and `text/plain` for `msg`/`srv`/`action` on `ros://distro/{distro}/package/{pkg}/interface/{kind}/{name}` (matching contract §5 verbatim); Python `mcp 2.3.0`'s `@mcp.resource` template decorator limits a single template to static `mime_type="text/plain"`.
+4. **ROS Spec Parsing (`DEC-PY-009`/`013` vs. `DEC-RS-003`/`014`)**:
+   - Python reuses official `catkin_pkg` + stdlib `ElementTree` (`plugin_definitions`), minimizing upstream spec drift risk.
+   - Rust runs native zero-copy `quick-xml` parsers for both `package.xml` and pluginlib XMLs with 100% golden parity and zero Python dependency.
 
 ---
 
 ## 7. Recommendation & Suggested Next Steps
 
 ### Verdict & Recommendation
-- **Adopt Rust (`rust/`) as the primary production server and standalone CLI distribution**:
-  - For a public read-only remote MCP service (Cloud Run / Kubernetes / VM) or local `stdio` agent binary, Rust dominates every operational metric: **6.29x faster cold startup**, **8.33x faster prebuilt startup**, **19.30x smaller prebuilt index**, **54.7% lower RAM** (`43.59 MiB` vs. `96.31 MiB` for 3,000 packages), **1.5x–3.3x lower MCP round-trip latency**, **91.78x faster `--validate-only` CLI**, slightly stronger Top-5 recall, and a **23.23 MiB** distroless binary with zero interpreter or OpenSSL surface.
-- **Retain Python (`python/`) as the reference implementation & rapid-prototyping track**:
-  - Keep `python/` as a cross-validation oracle backed by official `catkin_pkg` (catching any future REP/YAML edge cases in real `rosdistro#209` caches) and as a low-friction sandbox if the team prototypes Python-based semantic/embedding rerankers (`SearchScorer`) or wants ad-hoc SQL queries over the compiled SQLite index.
+- **Adopt Rust (`rust/`) as the primary production server, container image, and standalone CLI/stdio distribution**:
+  - Rust wins every operational and scaling dimension by wide margins in v2: **6.63x faster cold start** (`0.972s` vs. `6.450s`, actually slightly faster than v1 despite +44% richer payloads and 5 vs. 3 indexes), **7.39x faster prebuilt start**, **17.87x smaller prebuilt artifact** (`1.466` vs. `26.195 MiB`), **54.0% lower prebuilt RAM** (`45.52` vs. `99.00 MiB`), **1.40x–3.25x faster MCP round-trips** across all 6 benchmarked tools, **122.92x faster `--validate-only` CLI**, dynamic interface resource MIME types, slightly better Top-2 search recall, and a **23.52 MiB** distroless binary linking only `libc`/`libm`/`libgcc_s`.
+- **Retain Python (`python/`) as the `catkin_pkg` reference oracle and rapid-prototyping track**:
+  - Keep `python/` as a compact (`-32.4%` LOC) cross-validation oracle backed by official `catkin_pkg`, an ad-hoc SQLite-inspectable snapshot format, and a fast testbed for optional future Python semantic/embedding rerankers (`SearchScorer`).
 
-### Suggested Next Steps (On Host Machine / Upstream)
-1. **Verify Both Container Builds on Host Docker Daemon** *(not executed inside sandbox)*:
-   ```bash
-   # Rust distroless image
-   docker build -t rosdistro-mcp-rust ./rust
-   docker run --rm -p 8000:8000 -v "$(pwd)/shared/fixtures:/data/cache:ro" \
-     rosdistro-mcp-rust --cache-dir /data/cache --refresh-interval 0
-
-   # Python slim image
-   docker build -t rosdistro-mcp-python ./python
-   docker run --rm -p 8001:8000 -v "$(pwd)/shared/fixtures:/data/cache:ro" \
-     rosdistro-mcp-python --cache-dir /data/cache --refresh-interval 0
-   ```
-2. **Smoke-Test Against Real `rosdistro#209` Extended Caches**: Run `--validate-only` and cold-startup benchmarks on both implementations against a live production `rolling-extended-cache.yaml.gz` (once published by `rosdistro#209`) to validate `serde-saphyr` alias limits, real YAML 1.1 quirks, and real-world RAM/latency scaling across all active ROS 2 distros.
-3. **File Upstream Feedback on `ros-infrastructure/rosdistro#209`**: Share [`V3_CACHE_WISHLIST.md`](V3_CACHE_WISHLIST.md) — in particular P0 items #1 (cached `.msg`/`.srv`/`.action` contents) and #2 (self-describing `distribution_type`/`distribution_status`/`python_version` top-level metadata), plus P1 items #4 (canonical package keys) and #5 (inner `distribution_file` schema).
-4. **Optional Tuning Follow-Ups**:
-   - In Python: tune `RosQualityScorer` (`scoring.py`) so unreleased exact-name matches like `pointcloud_to_laserscan` aren't outranked by generic released packages, and consider optional soft-OR fallback when AND returns `< limit` results.
-   - In Rust: run `cargo clippy --all-targets -- -D warnings` in CI (not installed in this sandbox), and optionally accept pre-Noetic ROS 1 `python_version = 2` in standalone `--cache-dir` inference if pre-Noetic offline caches are ever needed.
+### Suggested Next Steps
+1. **Host Container Build & Smoke Verification**: Build and smoke-test both updated Dockerfiles on the host Docker daemon (commands in [`README.md`](README.md#host-docker-build--run-commands)), mounting Format 3 `.json.zst` fixtures and verifying `/healthz`, `/readyz`, and `/mcp`.
+2. **Validate Against Real Full-Scale `rosdistro#209` (`b401eecc`+) Production Caches**: Run `--validate-only` and cold-start RSS/latency checks on both servers against real generated `rolling-extended-cache.json.zst` / `jazzy-extended-cache.json.zst` / `humble-extended-cache.json.zst` caches (especially checking unpruned `rosdep_resources` size and `window_log=27` peak RSS).
+3. **Close the Remaining 3 Upstream Wishlist Items**: Follow up on [`V3_CACHE_WISHLIST.md`](V3_CACHE_WISHLIST.md) items `#3` (package-level `.md`/`.rst` doc fallback + matched repo doc filenames), `#9` (top-level `generated_at` timestamp + consistent GitHub `_last_commit_time`), and `#12` (`_truncation` key naming consistency).
+4. **Optional Tuning**:
+   - In Python: soften `RosQualityScorer`'s `released` weight relative to exact/name overlap so unreleased exact matches like `pointcloud_to_laserscan` surface in Top-5, and adopt per-read MIME types once `mcp` 2.x exposes `ReadResourceContents` on template decorators.
+   - In Rust: run `cargo clippy --all-targets -- -D warnings` in CI where `clippy` is installed.
