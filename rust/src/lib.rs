@@ -1,9 +1,11 @@
+pub mod cache_format;
 pub mod cli;
 pub mod http;
 pub mod ingest;
 pub mod mcp;
 pub mod model;
 pub mod package_xml;
+pub mod plugin_xml;
 pub mod prebuilt;
 pub mod schema;
 pub mod search;

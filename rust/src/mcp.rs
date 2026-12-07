@@ -16,9 +16,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::model::{CatalogSnapshot, DistroCatalog, PackageRecord, RepoRecord};
+use crate::model::{CatalogSnapshot, DistroCatalog, PackageRecord, RepoRecord, RosdepRecord};
 use crate::search::{
-    InterfaceSearchQuery, PackageSearchFilter, RepoSearchFilter, SearchBackend,
+    InterfaceSearchQuery, PackageSearchFilter, PluginSearchFilter, RepoSearchFilter,
+    RosdepSearchFilter, SearchBackend, filter_rosdep_resolved,
 };
 use crate::state::{CatalogState, LiveCatalog};
 
@@ -45,9 +46,9 @@ impl RosDistroMcpServer {
     }
 
     fn require_live(&self) -> Result<Arc<LiveCatalog>, McpError> {
-        self.state.current().ok_or_else(|| {
-            McpError::internal_error("catalog snapshot is not ready yet", None)
-        })
+        self.state
+            .current()
+            .ok_or_else(|| McpError::internal_error("catalog snapshot is not ready yet", None))
     }
 }
 
@@ -96,6 +97,9 @@ struct SearchPackagesArgs {
     /// Filter packages that define (`true`) or do not define (`false`) launch files.
     #[serde(default)]
     has_launch: Option<bool>,
+    /// Filter packages that expose (`true`) or do not expose (`false`) parsed pluginlib classes.
+    #[serde(default)]
+    has_plugins: Option<bool>,
     /// Exclude deprecated packages (`<export><deprecated>`).
     #[serde(default)]
     exclude_deprecated: bool,
@@ -161,7 +165,7 @@ struct GetPackageDependenciesArgs {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 struct SearchInterfacesArgs {
-    /// Search query for ROS `.msg`, `.srv`, `.action`, or launch filenames/paths (empty string enumerates all interfaces matching `kind`).
+    /// Search query for ROS `.msg`, `.srv`, `.action`, or launch filenames, definition text, or launch summaries (empty string enumerates all interfaces matching `kind`).
     #[serde(default)]
     query: String,
     /// Target ROS distribution name (defaults to `rolling` if loaded).
@@ -170,12 +174,97 @@ struct SearchInterfacesArgs {
     /// Optional interface kind filter: `msg`, `srv`, `action`, or `launch`.
     #[serde(default)]
     kind: Option<String>,
+    /// Include cached `definition` text or `launch_summary` JSON in each result item (default `false`).
+    #[serde(default)]
+    include_content: bool,
     /// Maximum number of results to return (`1..=100`, default `20`).
     #[serde(default)]
     limit: Option<i64>,
     /// Zero-based pagination offset (`>= 0`, default `0`).
     #[serde(default)]
     offset: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct GetInterfaceDetailsArgs {
+    /// Exact ROS package name.
+    package: String,
+    /// Relative POSIX path of the interface within the package (e.g. `msg/LaserScan.msg`, `launch/navigation_launch.py`).
+    path: String,
+    /// Target ROS distribution name (defaults to `rolling` if loaded).
+    #[serde(default)]
+    distro: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+struct SearchPluginsArgs {
+    /// Free-text search query over plugin class names, types, base classes, descriptions, packages, XML paths, and library paths.
+    #[serde(default)]
+    query: String,
+    /// Case-insensitive substring filter against `base_class_type` (e.g. `nav2_core::GlobalPlanner` or `nav2_core`).
+    #[serde(default)]
+    base_class_type: Option<String>,
+    /// Exact ROS package name filter.
+    #[serde(default)]
+    package: Option<String>,
+    /// Target ROS distribution name (defaults to `rolling` if loaded).
+    #[serde(default)]
+    distro: Option<String>,
+    /// Maximum number of results to return (`1..=100`, default `20`).
+    #[serde(default)]
+    limit: Option<i64>,
+    /// Zero-based pagination offset (`>= 0`, default `0`).
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+struct SearchSystemDependenciesArgs {
+    /// Free-text search query over rosdep keys, descriptions, resolved OS package names, and dependant ROS packages.
+    #[serde(default)]
+    query: String,
+    /// Filter to keys with a non-null rule resolving for `os_name` (e.g. `ubuntu`, `debian`, `fedora`, using `*` fallback).
+    #[serde(default)]
+    os_name: Option<String>,
+    /// Filter to keys with a non-null rule resolving for `os_version` (e.g. `noble`, `jammy`).
+    #[serde(default)]
+    os_version: Option<String>,
+    /// Case-insensitive exact filter on extracted installer name (e.g. `apt`, `pip`, `dnf`).
+    #[serde(default)]
+    installer: Option<String>,
+    /// When `true`, restrict to rosdep keys used by at least one ROS package in this distribution.
+    #[serde(default)]
+    used_only: bool,
+    /// Target ROS distribution name (defaults to `rolling` if loaded).
+    #[serde(default)]
+    distro: Option<String>,
+    /// Maximum number of results to return (`1..=100`, default `20`).
+    #[serde(default)]
+    limit: Option<i64>,
+    /// Zero-based pagination offset (`>= 0`, default `0`).
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct GetSystemDependencyArgs {
+    /// Exact rosdep key (e.g. `eigen`, `libopencv-dev`, `python3-numpy`).
+    key: String,
+    /// Optional OS name to filter `resolved` rules using `*` wildcard fallback (e.g. `ubuntu`).
+    #[serde(default)]
+    os_name: Option<String>,
+    /// Optional OS version to filter `resolved` rules using `*` wildcard fallback (e.g. `noble`).
+    #[serde(default)]
+    os_version: Option<String>,
+    /// Target ROS distribution name (defaults to `rolling` if loaded).
+    #[serde(default)]
+    distro: Option<String>,
+    /// Maximum number of dependant ROS packages to return (`1..=500`, default `100`).
+    #[serde(default)]
+    dependants_limit: Option<i64>,
+    /// Zero-based pagination offset for dependant ROS packages (`>= 0`, default `0`).
+    #[serde(default)]
+    dependants_offset: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -232,32 +321,32 @@ fn build_tool_definitions() -> Vec<Tool> {
     vec![
         Tool::new(
             "list_distros",
-            "List all loaded ROS distributions, their status, package/repo counts, platforms, and V3 cache configuration.",
+            "List all loaded ROS distributions, their status, package/repo/rosdep/plugin/interface counts, platforms, and Format 3 cache configuration.",
             schema_obj::<EmptyArgs>(),
         ),
         Tool::new(
             "search_packages",
-            "Full-text BM25 + ROS-quality-ranked search across ROS packages with rich structured filters (build_type, license, maintainer, tag, core_tier, interface presence, release/deprecation flags).",
+            "Full-text BM25 + ROS-quality-ranked search across ROS packages (including interface definitions, launch summaries, and pluginlib classes) with rich structured filters (build_type, license, maintainer, tag, core_tier, interface/plugin presence, release/deprecation flags).",
             schema_obj::<SearchPackagesArgs>(),
         ),
         Tool::new(
             "get_package",
-            "Retrieve complete metadata, dependencies, plugins, repository info, interfaces, doc availability, and deterministic source/docs links for a ROS package.",
+            "Retrieve complete metadata, dependencies, parsed pluginlib classes, repository info, interfaces (with definition/launch summary metadata), doc availability & truncation counts, and deterministic source/docs links for a ROS package.",
             schema_obj::<GetPackageArgs>(),
         ),
         Tool::new(
             "get_package_docs",
-            "Retrieve cached README, CHANGELOG, and/or CONTRIBUTING documentation for a ROS package along with truncation flags and deterministic URLs.",
+            "Retrieve cached README, CHANGELOG, and/or CONTRIBUTING documentation for a ROS package along with structured truncation metadata (kept_lines/total_lines) and deterministic URLs.",
             schema_obj::<GetPackageDocsArgs>(),
         ),
         Tool::new(
             "get_package_dependencies",
-            "Inspect forward dependencies and/or reverse dependants for a ROS package up to depth 1..=3.",
+            "Inspect forward dependencies and/or reverse dependants for a ROS package up to depth 1..=3 with stateless pagination.",
             schema_obj::<GetPackageDependenciesArgs>(),
         ),
         Tool::new(
             "search_interfaces",
-            "Search ROS message (.msg), service (.srv), action (.action), and launch files across a distribution.",
+            "Search ROS message (.msg), service (.srv), action (.action), and launch files across a distribution, indexing filenames, definition contents, and launch summaries.",
             schema_obj::<SearchInterfacesArgs>(),
         ),
         Tool::new(
@@ -275,13 +364,35 @@ fn build_tool_definitions() -> Vec<Tool> {
             "Compare a package's presence, version, release status, deprecation status, branch/ref, and build type across all loaded ROS distributions.",
             schema_obj::<ComparePackageDistrosArgs>(),
         ),
+        Tool::new(
+            "get_interface_details",
+            "Retrieve the full cached definition text (.msg/.srv/.action) or structured launch_summary JSON (launch files) for a specific package interface.",
+            schema_obj::<GetInterfaceDetailsArgs>(),
+        ),
+        Tool::new(
+            "search_plugins",
+            "Search parsed pluginlib extension classes across a ROS distribution by free text, base_class_type substring, or package.",
+            schema_obj::<SearchPluginsArgs>(),
+        ),
+        Tool::new(
+            "search_system_dependencies",
+            "Search cached rosdep system dependencies by key, description, OS package name, platform/OS version, installer, or ROS usage.",
+            schema_obj::<SearchSystemDependenciesArgs>(),
+        ),
+        Tool::new(
+            "get_system_dependency",
+            "Retrieve raw and OS-resolved rosdep mappings (with exact '*' wildcard fallback filtering) and paginated ROS package dependants for a rosdep key.",
+            schema_obj::<GetSystemDependencyArgs>(),
+        ),
     ]
 }
 
 fn build_static_resources() -> Vec<Resource> {
     vec![
         Resource::new("ros://distros", "ros_distros")
-            .with_description("Summary of all loaded ROS distributions in the V3 cache catalog")
+            .with_description(
+                "Summary of all loaded ROS distributions in the Format 3 cache catalog",
+            )
             .with_mime_type("application/json"),
     ]
 }
@@ -306,6 +417,16 @@ fn build_resource_templates() -> Vec<ResourceTemplate> {
         ResourceTemplate::new("ros://distro/{distro}/repo/{repo}", "ros_repo")
             .with_description("Full repository metadata JSON in a ROS distribution")
             .with_mime_type("application/json"),
+        ResourceTemplate::new(
+            "ros://distro/{distro}/package/{pkg}/interface/{kind}/{name}",
+            "ros_package_interface",
+        )
+        .with_description(
+            "Cached interface definition text (msg/srv/action) or launch_summary JSON for a ROS package interface",
+        ),
+        ResourceTemplate::new("ros://distro/{distro}/system_dep/{key}", "ros_system_dep")
+            .with_description("Full rosdep system dependency resolution and dependants JSON")
+            .with_mime_type("application/json"),
     ]
 }
 
@@ -313,7 +434,9 @@ fn build_prompt_definitions() -> Vec<Prompt> {
     vec![
         Prompt::new(
             "find_existing_ros_packages",
-            Some("Guide an agent to discover and vet existing ROS packages and interfaces before writing custom code."),
+            Some(
+                "Guide an agent to discover and vet existing ROS packages, interfaces, plugins, and system dependencies before writing custom code.",
+            ),
             Some(vec![
                 PromptArgument::new("task_description")
                     .with_description("Robotics task or capability you need to implement")
@@ -325,10 +448,26 @@ fn build_prompt_definitions() -> Vec<Prompt> {
         ),
         Prompt::new(
             "assess_package_suitability",
-            Some("Guide an agent through a structured maintenance, release, license, and dependency audit of a ROS package."),
+            Some(
+                "Guide an agent through a structured maintenance, release, license, and dependency audit of a ROS package.",
+            ),
             Some(vec![
                 PromptArgument::new("package")
                     .with_description("ROS package name to evaluate")
+                    .with_required(true),
+                PromptArgument::new("distro")
+                    .with_description("Target ROS distribution (default: rolling)")
+                    .with_required(false),
+            ]),
+        ),
+        Prompt::new(
+            "compose_ros_application",
+            Some(
+                "Guide an agent to compose a ROS application from existing packages, verified interface contracts, launch summaries, pluginlib plugins, and system dependencies.",
+            ),
+            Some(vec![
+                PromptArgument::new("goal")
+                    .with_description("Target robotics application or system goal to compose")
                     .with_required(true),
                 PromptArgument::new("distro")
                     .with_description("Target ROS distribution (default: rolling)")
@@ -345,7 +484,10 @@ fn build_prompt_definitions() -> Vec<Prompt> {
 fn ok_json(value: &impl Serialize) -> CallToolResult {
     match serde_json::to_string(value) {
         Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
-        Err(err) => tool_error("INTERNAL_ERROR", format!("failed to serialize JSON response: {err}")),
+        Err(err) => tool_error(
+            "INTERNAL_ERROR",
+            format!("failed to serialize JSON response: {err}"),
+        ),
     }
 }
 
@@ -361,12 +503,15 @@ fn parse_tool_args<T: for<'de> Deserialize<'de>>(
     raw_args: Option<JsonObject>,
 ) -> Result<T, CallToolResult> {
     let val = Value::Object(raw_args.unwrap_or_default());
-    serde_json::from_value(val).map_err(|err| {
-        tool_error(
-            "INVALID_ARGUMENT",
-            format!("invalid tool arguments: {err}"),
-        )
-    })
+    serde_json::from_value(val)
+        .map_err(|err| tool_error("INVALID_ARGUMENT", format!("invalid tool arguments: {err}")))
+}
+
+fn parse_optional_json(raw: Option<&str>) -> Value {
+    match raw {
+        Some(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+        None => Value::Null,
+    }
 }
 
 pub fn build_list_distros_json(snapshot: &CatalogSnapshot) -> Value {
@@ -382,6 +527,11 @@ pub fn build_list_distros_json(snapshot: &CatalogSnapshot) -> Value {
                 "package_count": d.packages.len(),
                 "repo_count": d.repos.len(),
                 "failed_repo_count": d.failed_repo_count,
+                "has_rosdep": d.has_rosdep,
+                "rosdep_key_count": d.rosdeps.len(),
+                "plugin_count": d.plugin_classes.len(),
+                "interface_definition_count": d.interface_definition_count,
+                "launch_summary_count": d.launch_summary_count,
                 "release_platforms": d.release_platforms,
                 "config_summary": d.config_summary,
                 "last_updated": d.last_updated,
@@ -414,6 +564,7 @@ pub fn build_get_package_json(pkg: &PackageRecord) -> Value {
         "release_version": pkg.release_version,
         "core_tier": pkg.core_tier,
         "plugins": pkg.plugins,
+        "plugin_classes": pkg.plugin_classes,
         "dependencies": pkg.dependencies,
         "dependants_count": pkg.dependants_count,
         "repo_metadata": pkg.repo_metadata,
@@ -514,6 +665,7 @@ fn handle_search_packages(
         has_srvs: args.has_srvs,
         has_actions: args.has_actions,
         has_launch: args.has_launch,
+        has_plugins: args.has_plugins,
         exclude_deprecated: args.exclude_deprecated,
         limit: limit_u,
         offset: offset_u,
@@ -543,6 +695,7 @@ fn handle_search_packages(
                 "srv_count": p.interfaces.srv_files.len(),
                 "action_count": p.interfaces.action_files.len(),
                 "launch_count": p.interfaces.launch_files.len(),
+                "plugin_count": p.plugin_classes.len(),
                 "score": hit.score,
             })
         })
@@ -600,6 +753,8 @@ fn handle_get_package_docs(snapshot: &CatalogSnapshot, args: GetPackageDocsArgs)
                 "present": true,
                 "source": pkg.docs.readme_source,
                 "truncated": pkg.docs.readme_truncated,
+                "kept_lines": pkg.docs.readme_kept_lines,
+                "total_lines": pkg.docs.readme_total_lines,
                 "content": content,
                 "browse_uri": pkg.doc_contents.readme_browse_uri,
                 "raw_uri": pkg.doc_contents.readme_raw_uri,
@@ -617,6 +772,8 @@ fn handle_get_package_docs(snapshot: &CatalogSnapshot, args: GetPackageDocsArgs)
                 "present": true,
                 "source": pkg.doc_contents.changelog_source,
                 "truncated": pkg.docs.changelog_truncated,
+                "kept_lines": pkg.docs.changelog_kept_lines,
+                "total_lines": pkg.docs.changelog_total_lines,
                 "content": content,
                 "browse_uri": pkg.doc_contents.changelog_browse_uri,
                 "raw_uri": pkg.doc_contents.changelog_raw_uri,
@@ -630,11 +787,12 @@ fn handle_get_package_docs(snapshot: &CatalogSnapshot, args: GetPackageDocsArgs)
 
     let contributing_val = if args.include_contributing {
         if let Some(content) = &pkg.doc_contents.contributing {
-            let truncated = crate::urls::is_doc_truncated(Some(content));
             json!({
                 "present": true,
                 "source": "repo_root",
-                "truncated": truncated,
+                "truncated": pkg.docs.contributing_truncated,
+                "kept_lines": pkg.docs.contributing_kept_lines,
+                "total_lines": pkg.docs.contributing_total_lines,
                 "content": content,
                 "browse_uri": pkg.doc_contents.contributing_browse_uri,
                 "raw_uri": pkg.doc_contents.contributing_raw_uri,
@@ -661,6 +819,8 @@ fn absent_doc_json() -> Value {
         "present": false,
         "source": null,
         "truncated": false,
+        "kept_lines": null,
+        "total_lines": null,
         "content": null,
         "browse_uri": null,
         "raw_uri": null,
@@ -741,19 +901,13 @@ fn handle_get_package_dependencies(
                     let roles = cur_pkg.dependencies.by_tag.roles_for(nxt);
                     if seen.insert(nxt.clone()) {
                         visited_depth.insert(nxt.clone(), d + 1);
-                        visited_tags
-                            .entry(nxt.clone())
-                            .or_default()
-                            .extend(roles);
+                        visited_tags.entry(nxt.clone()).or_default().extend(roles);
                         if d + 1 < max_depth {
                             system_deps.extend(nxt_pkg.dependencies.system.iter().cloned());
                         }
                         queue.push_back((nxt.clone(), d + 1));
                     } else if visited_depth.get(nxt) == Some(&(d + 1)) {
-                        visited_tags
-                            .entry(nxt.clone())
-                            .or_default()
-                            .extend(roles);
+                        visited_tags.entry(nxt.clone()).or_default().extend(roles);
                     }
                 }
             }
@@ -784,8 +938,7 @@ fn handle_get_package_dependencies(
                 })
             })
             .collect();
-        let (fwd_has_more, fwd_next_offset) =
-            pagination_flags(offset_u, ros_json.len(), total_ros);
+        let (fwd_has_more, fwd_next_offset) = pagination_flags(offset_u, ros_json.len(), total_ros);
         let sys_json: Vec<String> = system_deps.into_iter().collect();
 
         json!({
@@ -892,9 +1045,7 @@ fn handle_search_interfaces(
             if !VALID_INTERFACE_KINDS.contains(&lower.as_str()) {
                 return tool_error(
                     "INVALID_ARGUMENT",
-                    format!(
-                        "kind must be one of [msg, srv, action, launch], got '{k}'"
-                    ),
+                    format!("kind must be one of [msg, srv, action, launch], got '{k}'"),
                 );
             }
             Some(lower)
@@ -921,6 +1072,16 @@ fn handle_search_interfaces(
         .into_iter()
         .map(|hit| {
             let iface = &distro.interfaces[hit.interface_idx];
+            let definition_val = if args.include_content {
+                iface.definition.clone()
+            } else {
+                None
+            };
+            let launch_summary_val = if args.include_content {
+                parse_optional_json(iface.launch_summary_json.as_deref())
+            } else {
+                Value::Null
+            };
             json!({
                 "package": iface.package,
                 "repo": iface.repo,
@@ -929,6 +1090,10 @@ fn handle_search_interfaces(
                 "path": iface.path,
                 "browse_uri": iface.browse_uri,
                 "raw_uri": iface.raw_uri,
+                "has_definition": iface.has_definition,
+                "has_summary": iface.has_summary,
+                "definition": definition_val,
+                "launch_summary": launch_summary_val,
                 "score": hit.score,
             })
         })
@@ -1107,6 +1272,307 @@ fn handle_compare_package_distros(
     }))
 }
 
+fn handle_get_interface_details(
+    snapshot: &CatalogSnapshot,
+    args: GetInterfaceDetailsArgs,
+) -> CallToolResult {
+    let distro = match snapshot.resolve_distro(args.distro.as_deref()) {
+        Ok(d) => d,
+        Err(msg) => return tool_error("NOT_FOUND", msg),
+    };
+    if distro.get_package(&args.package).is_none() {
+        return tool_error(
+            "NOT_FOUND",
+            format!(
+                "package '{}' not found in distribution '{}'",
+                args.package, distro.name
+            ),
+        );
+    }
+    let Some(iface) = distro.get_interface(&args.package, &args.path) else {
+        return tool_error(
+            "NOT_FOUND",
+            format!(
+                "interface '{}' not found in package '{}' (distribution '{}')",
+                args.path, args.package, distro.name
+            ),
+        );
+    };
+
+    ok_json(&json!({
+        "distro": distro.name,
+        "package": iface.package,
+        "repo": iface.repo,
+        "kind": iface.kind,
+        "name": iface.name,
+        "path": iface.path,
+        "browse_uri": iface.browse_uri,
+        "raw_uri": iface.raw_uri,
+        "definition": iface.definition,
+        "launch_summary": parse_optional_json(iface.launch_summary_json.as_deref()),
+    }))
+}
+
+fn handle_search_plugins(
+    snapshot: &CatalogSnapshot,
+    search: &dyn SearchBackend,
+    args: SearchPluginsArgs,
+) -> CallToolResult {
+    let limit = args.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("limit must be between 1 and 100, got {limit}"),
+        );
+    }
+    let offset = args.offset.unwrap_or(0);
+    if offset < 0 {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("offset must be >= 0, got {offset}"),
+        );
+    }
+    let limit_u = limit as usize;
+    let offset_u = offset as usize;
+
+    let distro = match snapshot.resolve_distro(args.distro.as_deref()) {
+        Ok(d) => d,
+        Err(msg) => return tool_error("NOT_FOUND", msg),
+    };
+
+    let res = search.search_plugins(
+        distro,
+        &PluginSearchFilter {
+            query: args.query.clone(),
+            base_class_type: args.base_class_type.clone(),
+            package: args.package.clone(),
+            limit: limit_u,
+            offset: offset_u,
+        },
+    );
+
+    let results: Vec<Value> = res
+        .hits
+        .into_iter()
+        .map(|hit| {
+            let p = &distro.plugin_classes[hit.plugin_idx];
+            json!({
+                "package": p.package,
+                "repo": p.repo,
+                "xml_path": p.xml_path,
+                "library_path": p.library_path,
+                "name": p.name,
+                "type": p.class_type,
+                "base_class_type": p.base_class_type,
+                "description": p.description,
+                "browse_uri": p.browse_uri,
+                "raw_uri": p.raw_uri,
+                "score": hit.score,
+            })
+        })
+        .collect();
+
+    let (has_more, next_offset) = pagination_flags(offset_u, results.len(), res.total_matches);
+
+    ok_json(&json!({
+        "distro": distro.name,
+        "query": args.query,
+        "base_class_type": args.base_class_type,
+        "package": args.package,
+        "total_matches": res.total_matches,
+        "offset": offset_u,
+        "limit": limit_u,
+        "has_more": has_more,
+        "next_offset": next_offset,
+        "results": results,
+    }))
+}
+
+fn handle_search_system_dependencies(
+    snapshot: &CatalogSnapshot,
+    search: &dyn SearchBackend,
+    args: SearchSystemDependenciesArgs,
+) -> CallToolResult {
+    let limit = args.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("limit must be between 1 and 100, got {limit}"),
+        );
+    }
+    let offset = args.offset.unwrap_or(0);
+    if offset < 0 {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("offset must be >= 0, got {offset}"),
+        );
+    }
+    let limit_u = limit as usize;
+    let offset_u = offset as usize;
+
+    let distro = match snapshot.resolve_distro(args.distro.as_deref()) {
+        Ok(d) => d,
+        Err(msg) => return tool_error("NOT_FOUND", msg),
+    };
+
+    if !distro.has_rosdep {
+        return ok_json(&json!({
+            "distro": distro.name,
+            "query": args.query,
+            "has_rosdep": false,
+            "total_matches": 0,
+            "offset": offset_u,
+            "limit": limit_u,
+            "has_more": false,
+            "next_offset": null,
+            "results": [],
+        }));
+    }
+
+    let res = search.search_system_dependencies(
+        distro,
+        &RosdepSearchFilter {
+            query: args.query.clone(),
+            os_name: args.os_name,
+            os_version: args.os_version,
+            installer: args.installer,
+            used_only: args.used_only,
+            limit: limit_u,
+            offset: offset_u,
+        },
+    );
+
+    let results: Vec<Value> = res
+        .hits
+        .into_iter()
+        .map(|hit| {
+            let rec = &distro.rosdeps[hit.rosdep_idx];
+            let sample_packages: Vec<&str> =
+                rec.dependants.iter().take(5).map(String::as_str).collect();
+            json!({
+                "key": rec.key,
+                "description": rec.description,
+                "platforms": rec.platforms,
+                "installers": rec.installers,
+                "dependants_count": rec.dependants_count,
+                "sample_packages": sample_packages,
+                "score": hit.score,
+            })
+        })
+        .collect();
+
+    let (has_more, next_offset) = pagination_flags(offset_u, results.len(), res.total_matches);
+
+    ok_json(&json!({
+        "distro": distro.name,
+        "query": args.query,
+        "has_rosdep": true,
+        "total_matches": res.total_matches,
+        "offset": offset_u,
+        "limit": limit_u,
+        "has_more": has_more,
+        "next_offset": next_offset,
+        "results": results,
+    }))
+}
+
+pub fn build_get_system_dependency_json(
+    distro: &DistroCatalog,
+    rec: &RosdepRecord,
+    os_name: Option<&str>,
+    os_version: Option<&str>,
+    dependants_limit: usize,
+    dependants_offset: usize,
+) -> Value {
+    let resolved_full =
+        serde_json::from_str::<Value>(&rec.resolved_json).unwrap_or_else(|_| json!({}));
+    let resolved = filter_rosdep_resolved(&resolved_full, os_name, os_version);
+    let raw = parse_optional_json(rec.raw_json.as_deref());
+
+    let total_dependants = rec.dependants.len();
+    let packages: Vec<&str> = rec
+        .dependants
+        .iter()
+        .skip(dependants_offset)
+        .take(dependants_limit)
+        .map(String::as_str)
+        .collect();
+    let (has_more, next_offset) =
+        pagination_flags(dependants_offset, packages.len(), total_dependants);
+
+    json!({
+        "distro": distro.name,
+        "key": rec.key,
+        "description": rec.description,
+        "platforms": rec.platforms,
+        "installers": rec.installers,
+        "resolved": resolved,
+        "raw": raw,
+        "dependants": {
+            "total_dependants": total_dependants,
+            "offset": dependants_offset,
+            "limit": dependants_limit,
+            "has_more": has_more,
+            "next_offset": next_offset,
+            "packages": packages,
+        },
+    })
+}
+
+fn handle_get_system_dependency(
+    snapshot: &CatalogSnapshot,
+    args: GetSystemDependencyArgs,
+) -> CallToolResult {
+    let dependants_limit = args.dependants_limit.unwrap_or(100);
+    if !(1..=500).contains(&dependants_limit) {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("dependants_limit must be between 1 and 500, got {dependants_limit}"),
+        );
+    }
+    let dependants_offset = args.dependants_offset.unwrap_or(0);
+    if dependants_offset < 0 {
+        return tool_error(
+            "INVALID_ARGUMENT",
+            format!("dependants_offset must be >= 0, got {dependants_offset}"),
+        );
+    }
+    let limit_u = dependants_limit as usize;
+    let offset_u = dependants_offset as usize;
+
+    let distro = match snapshot.resolve_distro(args.distro.as_deref()) {
+        Ok(d) => d,
+        Err(msg) => return tool_error("NOT_FOUND", msg),
+    };
+    if !distro.has_rosdep {
+        return tool_error(
+            "NOT_FOUND",
+            format!(
+                "distribution '{}' does not contain rosdep_resources",
+                distro.name
+            ),
+        );
+    }
+    let Some(rec) = distro.get_rosdep(&args.key) else {
+        return tool_error(
+            "NOT_FOUND",
+            format!(
+                "rosdep key '{}' not found in distribution '{}'",
+                args.key, distro.name
+            ),
+        );
+    };
+
+    ok_json(&build_get_system_dependency_json(
+        distro,
+        rec,
+        args.os_name.as_deref(),
+        args.os_version.as_deref(),
+        limit_u,
+        offset_u,
+    ))
+}
+
 // ---------------------------------------------------------------------------
 // rmcp ServerHandler Implementation
 // ---------------------------------------------------------------------------
@@ -1124,7 +1590,7 @@ impl ServerHandler for RosDistroMcpServer {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-                "Self-contained ROS Distro V3 Extended Cache MCP Server. Use search_packages and search_interfaces to discover existing ROS packages and interfaces, then inspect candidates with get_package, get_package_docs, get_package_dependencies, get_repo, and compare_package_distros.",
+                "Self-contained ROS Distro Format 3 Extended Cache MCP Server. Use search_packages, search_interfaces, search_plugins, and search_system_dependencies to discover existing ROS packages, interfaces, plugins, and OS/Python system dependencies; then inspect candidates with get_package, get_package_docs, get_interface_details, get_package_dependencies, get_system_dependency, get_repo, and compare_package_distros.",
             )
     }
 
@@ -1189,6 +1655,28 @@ impl ServerHandler for RosDistroMcpServer {
                     Err(err_res) => err_res,
                 }
             }
+            "get_interface_details" => {
+                match parse_tool_args::<GetInterfaceDetailsArgs>(request.arguments) {
+                    Ok(args) => handle_get_interface_details(snapshot, args),
+                    Err(err_res) => err_res,
+                }
+            }
+            "search_plugins" => match parse_tool_args::<SearchPluginsArgs>(request.arguments) {
+                Ok(args) => handle_search_plugins(snapshot, search, args),
+                Err(err_res) => err_res,
+            },
+            "search_system_dependencies" => {
+                match parse_tool_args::<SearchSystemDependenciesArgs>(request.arguments) {
+                    Ok(args) => handle_search_system_dependencies(snapshot, search, args),
+                    Err(err_res) => err_res,
+                }
+            }
+            "get_system_dependency" => {
+                match parse_tool_args::<GetSystemDependencyArgs>(request.arguments) {
+                    Ok(args) => handle_get_system_dependency(snapshot, args),
+                    Err(err_res) => err_res,
+                }
+            }
             unknown => {
                 return Err(McpError::invalid_params(
                     format!("unknown tool '{unknown}'"),
@@ -1205,7 +1693,9 @@ impl ServerHandler for RosDistroMcpServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
-        Ok(ListResourcesResult::with_all_items((*self.resources).clone()))
+        Ok(ListResourcesResult::with_all_items(
+            (*self.resources).clone(),
+        ))
     }
 
     async fn list_resource_templates(
@@ -1230,14 +1720,14 @@ impl ServerHandler for RosDistroMcpServer {
         if uri == "ros://distros" {
             let text = serde_json::to_string(&build_list_distros_json(snapshot))
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-            return Ok(ReadResourceResponse::Complete(ReadResourceResult::new(vec![
-                ResourceContents::TextResourceContents {
+            return Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+                vec![ResourceContents::TextResourceContents {
                     uri: request.uri,
                     mime_type: Some("application/json".to_string()),
                     text,
                     meta: None,
-                },
-            ])));
+                }],
+            )));
         }
 
         let Some(rest) = uri.strip_prefix("ros://distro/") else {
@@ -1250,15 +1740,12 @@ impl ServerHandler for RosDistroMcpServer {
         let parts: Vec<&str> = rest.split('/').collect();
         match parts.as_slice() {
             [distro_name, "package", pkg_name] => {
-                let distro = snapshot
-                    .distros
-                    .get(*distro_name)
-                    .ok_or_else(|| {
-                        McpError::resource_not_found(
-                            format!("distribution '{distro_name}' not found"),
-                            None,
-                        )
-                    })?;
+                let distro = snapshot.distros.get(*distro_name).ok_or_else(|| {
+                    McpError::resource_not_found(
+                        format!("distribution '{distro_name}' not found"),
+                        None,
+                    )
+                })?;
                 let pkg = distro.get_package(pkg_name).ok_or_else(|| {
                     McpError::resource_not_found(
                         format!("package '{pkg_name}' not found in '{distro_name}'"),
@@ -1267,25 +1754,22 @@ impl ServerHandler for RosDistroMcpServer {
                 })?;
                 let text = serde_json::to_string(&build_get_package_json(pkg))
                     .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(vec![
-                    ResourceContents::TextResourceContents {
+                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+                    vec![ResourceContents::TextResourceContents {
                         uri: request.uri,
                         mime_type: Some("application/json".to_string()),
                         text,
                         meta: None,
-                    },
-                ])))
+                    }],
+                )))
             }
             [distro_name, "package", pkg_name, "readme"] => {
-                let distro = snapshot
-                    .distros
-                    .get(*distro_name)
-                    .ok_or_else(|| {
-                        McpError::resource_not_found(
-                            format!("distribution '{distro_name}' not found"),
-                            None,
-                        )
-                    })?;
+                let distro = snapshot.distros.get(*distro_name).ok_or_else(|| {
+                    McpError::resource_not_found(
+                        format!("distribution '{distro_name}' not found"),
+                        None,
+                    )
+                })?;
                 let pkg = distro.get_package(pkg_name).ok_or_else(|| {
                     McpError::resource_not_found(
                         format!("package '{pkg_name}' not found in '{distro_name}'"),
@@ -1298,25 +1782,22 @@ impl ServerHandler for RosDistroMcpServer {
                         None,
                     )
                 })?;
-                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(vec![
-                    ResourceContents::TextResourceContents {
+                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+                    vec![ResourceContents::TextResourceContents {
                         uri: request.uri,
                         mime_type: Some("text/markdown".to_string()),
                         text: readme.clone(),
                         meta: None,
-                    },
-                ])))
+                    }],
+                )))
             }
             [distro_name, "package", pkg_name, "changelog"] => {
-                let distro = snapshot
-                    .distros
-                    .get(*distro_name)
-                    .ok_or_else(|| {
-                        McpError::resource_not_found(
-                            format!("distribution '{distro_name}' not found"),
-                            None,
-                        )
-                    })?;
+                let distro = snapshot.distros.get(*distro_name).ok_or_else(|| {
+                    McpError::resource_not_found(
+                        format!("distribution '{distro_name}' not found"),
+                        None,
+                    )
+                })?;
                 let pkg = distro.get_package(pkg_name).ok_or_else(|| {
                     McpError::resource_not_found(
                         format!("package '{pkg_name}' not found in '{distro_name}'"),
@@ -1329,25 +1810,22 @@ impl ServerHandler for RosDistroMcpServer {
                         None,
                     )
                 })?;
-                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(vec![
-                    ResourceContents::TextResourceContents {
+                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+                    vec![ResourceContents::TextResourceContents {
                         uri: request.uri,
                         mime_type: Some("text/plain".to_string()),
                         text: changelog.clone(),
                         meta: None,
-                    },
-                ])))
+                    }],
+                )))
             }
             [distro_name, "repo", repo_name] => {
-                let distro = snapshot
-                    .distros
-                    .get(*distro_name)
-                    .ok_or_else(|| {
-                        McpError::resource_not_found(
-                            format!("distribution '{distro_name}' not found"),
-                            None,
-                        )
-                    })?;
+                let distro = snapshot.distros.get(*distro_name).ok_or_else(|| {
+                    McpError::resource_not_found(
+                        format!("distribution '{distro_name}' not found"),
+                        None,
+                    )
+                })?;
                 let repo = distro.get_repo(repo_name).ok_or_else(|| {
                     McpError::resource_not_found(
                         format!("repository '{repo_name}' not found in '{distro_name}'"),
@@ -1356,14 +1834,112 @@ impl ServerHandler for RosDistroMcpServer {
                 })?;
                 let text = serde_json::to_string(&build_get_repo_json(distro, repo))
                     .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(vec![
-                    ResourceContents::TextResourceContents {
+                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+                    vec![ResourceContents::TextResourceContents {
                         uri: request.uri,
                         mime_type: Some("application/json".to_string()),
                         text,
                         meta: None,
-                    },
-                ])))
+                    }],
+                )))
+            }
+            [distro_name, "package", pkg_name, "interface", kind, name] => {
+                let distro = snapshot.distros.get(*distro_name).ok_or_else(|| {
+                    McpError::resource_not_found(
+                        format!("distribution '{distro_name}' not found"),
+                        None,
+                    )
+                })?;
+                if distro.get_package(pkg_name).is_none() {
+                    return Err(McpError::resource_not_found(
+                        format!("package '{pkg_name}' not found in '{distro_name}'"),
+                        None,
+                    ));
+                }
+                let kind_lower = kind.to_ascii_lowercase();
+                if !VALID_INTERFACE_KINDS.contains(&kind_lower.as_str()) {
+                    return Err(McpError::resource_not_found(
+                        format!("unsupported interface kind '{kind}'"),
+                        None,
+                    ));
+                }
+                let iface = distro
+                    .get_interface_by_kind_and_name(pkg_name, &kind_lower, name)
+                    .ok_or_else(|| {
+                        McpError::resource_not_found(
+                            format!(
+                                "interface '{kind}/{name}' not found in package '{pkg_name}' ('{distro_name}')"
+                            ),
+                            None,
+                        )
+                    })?;
+                if kind_lower == "launch" {
+                    let summary = iface.launch_summary_json.as_ref().ok_or_else(|| {
+                        McpError::resource_not_found(
+                            format!(
+                                "no cached launch_summary for '{pkg_name}' interface '{name}' in '{distro_name}'"
+                            ),
+                            None,
+                        )
+                    })?;
+                    Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+                        vec![ResourceContents::TextResourceContents {
+                            uri: request.uri,
+                            mime_type: Some("application/json".to_string()),
+                            text: summary.clone(),
+                            meta: None,
+                        }],
+                    )))
+                } else {
+                    let def = iface.definition.as_ref().ok_or_else(|| {
+                        McpError::resource_not_found(
+                            format!(
+                                "no cached definition for '{pkg_name}' interface '{kind}/{name}' in '{distro_name}'"
+                            ),
+                            None,
+                        )
+                    })?;
+                    Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+                        vec![ResourceContents::TextResourceContents {
+                            uri: request.uri,
+                            mime_type: Some("text/plain".to_string()),
+                            text: def.clone(),
+                            meta: None,
+                        }],
+                    )))
+                }
+            }
+            [distro_name, "system_dep", key] => {
+                let distro = snapshot.distros.get(*distro_name).ok_or_else(|| {
+                    McpError::resource_not_found(
+                        format!("distribution '{distro_name}' not found"),
+                        None,
+                    )
+                })?;
+                if !distro.has_rosdep {
+                    return Err(McpError::resource_not_found(
+                        format!("distribution '{distro_name}' does not contain rosdep_resources"),
+                        None,
+                    ));
+                }
+                let rec = distro.get_rosdep(key).ok_or_else(|| {
+                    McpError::resource_not_found(
+                        format!("rosdep key '{key}' not found in '{distro_name}'"),
+                        None,
+                    )
+                })?;
+                let text = serde_json::to_string(&build_get_system_dependency_json(
+                    distro, rec, None, None, 100, 0,
+                ))
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+                Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
+                    vec![ResourceContents::TextResourceContents {
+                        uri: request.uri,
+                        mime_type: Some("application/json".to_string()),
+                        text,
+                        meta: None,
+                    }],
+                )))
             }
             _ => Err(McpError::resource_not_found(
                 format!("unknown resource URI pattern: {uri}"),
@@ -1406,10 +1982,12 @@ impl ServerHandler for RosDistroMcpServer {
                      Task: {task_description}\n\n\
                      Follow this discovery workflow:\n\
                      1. Call `search_packages(query=\"{task_description}\", distro=\"{distro}\", exclude_deprecated=true)` to identify candidate packages.\n\
-                     2. Call `search_interfaces(query=\"{task_description}\", distro=\"{distro}\")` to discover standard `.msg`, `.srv`, `.action`, and launch files.\n\
-                     3. For the top 2–4 candidates, inspect full details with `get_package(package=..., distro=\"{distro}\")` and documentation via `get_package_docs(package=..., distro=\"{distro}\", include_readme=true)`.\n\
-                     4. Verify dependency footprint and ecosystem adoption using `get_package_dependencies(package=..., distro=\"{distro}\", direction=\"both\", depth=1)`.\n\
-                     5. Check release status (`released`), deprecation status (`is_deprecated`), maintenance status, license, stars, and commit recency before recommending reuse or proposing custom code."
+                     2. Call `search_interfaces(query=\"{task_description}\", distro=\"{distro}\")` and `get_interface_details` to inspect standard `.msg`, `.srv`, `.action`, and launch files.\n\
+                     3. Call `search_plugins(query=\"{task_description}\", distro=\"{distro}\")` if pluginlib extension points (e.g., controllers, planners, perception nodelets) may already exist.\n\
+                     4. Call `search_system_dependencies(query=\"{task_description}\", distro=\"{distro}\")` and `get_system_dependency` to see underlying OS/Python dependencies and ROS packages already wrapping them.\n\
+                     5. For the top 2–4 candidates, inspect full details with `get_package(package=..., distro=\"{distro}\")` and documentation via `get_package_docs(package=..., distro=\"{distro}\", include_readme=true)`.\n\
+                     6. Verify dependency footprint and ecosystem adoption using `get_package_dependencies(package=..., distro=\"{distro}\", direction=\"both\", depth=1)`.\n\
+                     7. Check release status (`released`), deprecation status (`is_deprecated`), maintenance status, license, stars, and commit recency before recommending reuse or proposing custom code."
                 );
 
                 Ok(GetPromptResponse::Complete(
@@ -1428,7 +2006,7 @@ impl ServerHandler for RosDistroMcpServer {
                 let prompt_text = format!(
                     "Perform a thorough suitability assessment of the ROS package `{package}` in distribution `{distro}`.\n\n\
                      Gather evidence using these tools:\n\
-                     1. `get_package(package=\"{package}\", distro=\"{distro}\")` — check version, build_type, licenses, maintainers, released status, deprecation status (`is_deprecated` / `deprecated`), core_tier, dependants_count, plugins, and interfaces.\n\
+                     1. `get_package(package=\"{package}\", distro=\"{distro}\")` — check version, build_type, licenses, maintainers, released status, deprecation status (`is_deprecated` / `deprecated`), core_tier, dependants_count, plugins, plugin_classes, and interfaces.\n\
                      2. `compare_package_distros(package=\"{package}\")` — verify cross-distro availability and version/maintenance trajectory.\n\
                      3. `get_repo(repo=<pkg.repo>, distro=\"{distro}\")` — evaluate repository maintenance status, stars, commit recency (`last_commit_time`), and whether crawl failures (`failed_info`) occurred.\n\
                      4. `get_package_dependencies(package=\"{package}\", distro=\"{distro}\", direction=\"both\", depth=2)` — review ROS and system dependencies as well as downstream ecosystem adoption (`dependants`).\n\
@@ -1440,6 +2018,30 @@ impl ServerHandler for RosDistroMcpServer {
                     GetPromptResult::new(vec![PromptMessage::new_text(Role::User, prompt_text)])
                         .with_description(format!(
                             "Assess suitability of ROS package '{package}' in '{distro}'"
+                        )),
+                ))
+            }
+            "compose_ros_application" => {
+                let goal = get_str("goal").ok_or_else(|| {
+                    McpError::invalid_params("missing required argument 'goal'", None)
+                })?;
+                let distro = get_str("distro").unwrap_or_else(|| "rolling".to_string());
+
+                let prompt_text = format!(
+                    "Plan and compose a ROS application in distribution `{distro}` to achieve the following goal:\n\n\
+                     Goal: {goal}\n\n\
+                     Follow this composition workflow:\n\
+                     1. Discover existing reusable packages with `search_packages(query=\"{goal}\", distro=\"{distro}\", exclude_deprecated=true)` and inspect shortlisted packages via `get_package` and `get_package_docs`.\n\
+                     2. Verify exact topic/service/action interface contracts using `search_interfaces(query=..., distro=\"{distro}\")` and `get_interface_details(package=..., path=..., distro=\"{distro}\")` so message fields, service request/response types, and action feedback match exactly.\n\
+                     3. Inspect existing launch file structures (`launch_summaries` returned by `get_package` and `get_interface_details`) to reuse launch arguments, lifecycle nodes, and composable includes.\n\
+                     4. Find pluginlib extension implementations via `search_plugins(query=..., base_class_type=..., distro=\"{distro}\")` to wire compatible plugins (e.g. planners, controllers, perception components).\n\
+                     5. Check OS and Python system dependencies with `search_system_dependencies` and `get_system_dependency(key=..., os_name=..., os_version=..., distro=\"{distro}\")` so the composed application resolves cleanly on the target platform."
+                );
+
+                Ok(GetPromptResponse::Complete(
+                    GetPromptResult::new(vec![PromptMessage::new_text(Role::User, prompt_text)])
+                        .with_description(format!(
+                            "Compose a ROS application in '{distro}' for: {goal}"
                         )),
                 ))
             }

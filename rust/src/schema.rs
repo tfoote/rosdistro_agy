@@ -36,9 +36,7 @@ impl CacheSchemaValidator {
             .with_draft(Draft::Draft202012)
             .build(&schema_val)
             .map_err(|err| {
-                anyhow::anyhow!(
-                    "failed to compile Draft 2020-12 schema from {source_label}: {err}"
-                )
+                anyhow::anyhow!("failed to compile Draft 2020-12 schema from {source_label}: {err}")
             })?;
 
         Ok(Self {

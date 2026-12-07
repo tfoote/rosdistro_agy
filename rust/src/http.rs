@@ -19,11 +19,7 @@ use crate::state::CatalogState;
 /// - `/mcp` (stateless Streamable HTTP with JSON responses)
 /// - `GET /healthz`
 /// - `GET /readyz`
-pub fn build_router(
-    state: Arc<CatalogState>,
-    host: &str,
-    cancel: CancellationToken,
-) -> Router {
+pub fn build_router(state: Arc<CatalogState>, host: &str, cancel: CancellationToken) -> Router {
     let mcp_server = RosDistroMcpServer::new(state.clone());
 
     let mut config = StreamableHttpServerConfig::default();

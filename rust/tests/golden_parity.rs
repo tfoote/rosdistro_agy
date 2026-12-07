@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
 use rosdistro_mcp::ingest::{CacheSourceSpec, IngestionClient};
-use rosdistro_mcp::mcp::{build_get_package_json, build_get_repo_json};
+use rosdistro_mcp::mcp::{
+    build_get_package_json, build_get_repo_json, build_get_system_dependency_json,
+};
 use rosdistro_mcp::schema::CacheSchemaValidator;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn shared_fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -53,6 +55,21 @@ async fn full_golden_parity_via_index_v4_all_distros() {
             .unwrap_or_else(|| panic!("missing distro {distro_name}"));
 
         assert_eq!(
+            actual_d.distribution_type,
+            gd["distribution_type"].as_str().unwrap(),
+            "{distro_name} distribution_type mismatch"
+        );
+        assert_eq!(
+            actual_d.distribution_status.as_deref(),
+            gd["distribution_status"].as_str(),
+            "{distro_name} distribution_status mismatch"
+        );
+        assert_eq!(
+            actual_d.python_version.map(u64::from),
+            gd["python_version"].as_u64(),
+            "{distro_name} python_version mismatch"
+        );
+        assert_eq!(
             actual_d.packages.len() as u64,
             gd["package_count"].as_u64().unwrap(),
             "{distro_name} package_count mismatch"
@@ -66,6 +83,31 @@ async fn full_golden_parity_via_index_v4_all_distros() {
             actual_d.failed_repo_count as u64,
             gd["failed_repo_count"].as_u64().unwrap(),
             "{distro_name} failed_repo_count mismatch"
+        );
+        assert_eq!(
+            actual_d.has_rosdep,
+            gd["has_rosdep"].as_bool().unwrap(),
+            "{distro_name} has_rosdep mismatch"
+        );
+        assert_eq!(
+            actual_d.rosdeps.len() as u64,
+            gd["rosdep_key_count"].as_u64().unwrap(),
+            "{distro_name} rosdep_key_count mismatch"
+        );
+        assert_eq!(
+            actual_d.plugin_classes.len() as u64,
+            gd["plugin_count"].as_u64().unwrap(),
+            "{distro_name} plugin_count mismatch"
+        );
+        assert_eq!(
+            actual_d.interface_definition_count as u64,
+            gd["interface_definition_count"].as_u64().unwrap(),
+            "{distro_name} interface_definition_count mismatch"
+        );
+        assert_eq!(
+            actual_d.launch_summary_count as u64,
+            gd["launch_summary_count"].as_u64().unwrap(),
+            "{distro_name} launch_summary_count mismatch"
         );
 
         // Verify EVERY SINGLE PACKAGE in golden_expected.json field-by-field!
@@ -94,6 +136,7 @@ async fn full_golden_parity_via_index_v4_all_distros() {
                 "release_version",
                 "core_tier",
                 "plugins",
+                "plugin_classes",
                 "dependants_count",
                 "dependencies",
                 "interfaces",
@@ -106,9 +149,75 @@ async fn full_golden_parity_via_index_v4_all_distros() {
                 );
             }
             assert_eq!(
-                serde_json::json!(pkg.dependants),
+                json!(pkg.dependants),
                 g_pkg["dependants"],
                 "{distro_name}/{pkg_name}.dependants mismatch"
+            );
+        }
+
+        // Verify EVERY SINGLE INTERFACE DETAIL in golden_expected.json
+        let g_ifaces = gd["interface_details"].as_object().unwrap();
+        for (compound_key, g_iface) in g_ifaces {
+            let (pkg_name, path) = compound_key
+                .split_once("::")
+                .expect("compound key pkg::path");
+            let iface = actual_d
+                .get_interface(pkg_name, path)
+                .unwrap_or_else(|| panic!("{distro_name}: missing interface {compound_key}"));
+            let launch_summary = iface
+                .launch_summary_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .unwrap_or(Value::Null);
+            let actual_det = json!({
+                "distro": distro_name,
+                "package": iface.package,
+                "repo": iface.repo,
+                "kind": iface.kind,
+                "name": iface.name,
+                "path": iface.path,
+                "browse_uri": iface.browse_uri,
+                "raw_uri": iface.raw_uri,
+                "definition": iface.definition,
+                "launch_summary": launch_summary,
+            });
+            assert_eq!(
+                actual_det, *g_iface,
+                "{distro_name}: interface_details mismatch for {compound_key}"
+            );
+        }
+
+        // Verify EVERY SINGLE ROSDEP entry in golden_expected.json
+        let g_rosdeps = gd["rosdep"].as_object().unwrap();
+        assert_eq!(actual_d.rosdeps.len(), g_rosdeps.len());
+        for (key, g_rd) in g_rosdeps {
+            let rec = actual_d
+                .get_rosdep(key)
+                .unwrap_or_else(|| panic!("{distro_name}: missing rosdep {key}"));
+            let actual_rd = build_get_system_dependency_json(actual_d, rec, None, None, 500, 0);
+            assert_eq!(
+                actual_rd["description"], g_rd["description"],
+                "{distro_name}/rosdep/{key}.description mismatch"
+            );
+            assert_eq!(
+                actual_rd["platforms"], g_rd["platforms"],
+                "{distro_name}/rosdep/{key}.platforms mismatch"
+            );
+            assert_eq!(
+                actual_rd["installers"], g_rd["installers"],
+                "{distro_name}/rosdep/{key}.installers mismatch"
+            );
+            assert_eq!(
+                actual_rd["raw"], g_rd["raw"],
+                "{distro_name}/rosdep/{key}.raw mismatch"
+            );
+            assert_eq!(
+                actual_rd["resolved"], g_rd["resolved"],
+                "{distro_name}/rosdep/{key}.resolved mismatch"
+            );
+            assert_eq!(
+                actual_rd["dependants"]["packages"], g_rd["dependants"],
+                "{distro_name}/rosdep/{key}.dependants mismatch"
             );
         }
 
@@ -144,7 +253,7 @@ async fn full_golden_parity_via_index_v4_all_distros() {
                 );
             }
             assert_eq!(
-                serde_json::json!(repo.packages),
+                json!(repo.packages),
                 g_repo["packages"],
                 "{distro_name}/repo/{repo_name}.packages mismatch"
             );
@@ -168,7 +277,7 @@ async fn default_index_filter_selects_active_ros2_distros_only() {
 }
 
 #[tokio::test]
-async fn cache_dir_deduplicates_yaml_and_yaml_gz_and_infers_ros1_noetic() {
+async fn cache_dir_deduplicates_json_and_json_zst_and_reads_self_describing_metadata() {
     let fixtures = shared_fixtures_dir();
     let validator = CacheSchemaValidator::load(None).expect("load schema");
     let source = CacheSourceSpec::CacheDir {
@@ -176,16 +285,27 @@ async fn cache_dir_deduplicates_yaml_and_yaml_gz_and_infers_ros1_noetic() {
         distros_filter: None,
     };
     let mut client = IngestionClient::new(source).expect("client");
-    let snapshot = client.load_initial(&validator).await.expect("load cache dir");
+    let snapshot = client
+        .load_initial(&validator)
+        .await
+        .expect("load cache dir");
 
     let names: Vec<&str> = snapshot.distros.keys().map(String::as_str).collect();
     assert_eq!(names, vec!["humble", "iron", "jazzy", "noetic", "rolling"]);
 
     let noetic = snapshot.distros.get("noetic").unwrap();
     assert_eq!(noetic.distribution_type, "ros1");
+    assert_eq!(noetic.distribution_status.as_deref(), Some("end-of-life"));
+    assert_eq!(noetic.python_version, Some(3));
     let noetic_pkg = noetic.get_package("roscpp_noetic_pkg").unwrap();
     assert_eq!(
         noetic_pkg.links.docs_uri,
         "https://docs.ros.org/en/noetic/api/roscpp_noetic_pkg/html/"
     );
+
+    let iron = snapshot.distros.get("iron").unwrap();
+    assert_eq!(iron.distribution_type, "ros2");
+    assert_eq!(iron.distribution_status.as_deref(), Some("end-of-life"));
+    assert!(!iron.has_rosdep);
+    assert!(!iron.config_summary.rosdep_enabled);
 }

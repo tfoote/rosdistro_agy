@@ -97,3 +97,35 @@ This log records every non-obvious autonomous engineering decision made while bu
 - **Alternatives Considered**: Installing `clippy` globally outside the workspace (disallowed by sandbox/scope discipline).
 - **Rationale**: Respects exclusive write scope (`rust/` only) and sandbox boundaries while enforcing zero-warning strict compilation across all library, binary, and integration test targets.
 - **Impact / Reversibility**: Zero impact on runtime code; `cargo clippy --all-targets -- -D warnings` can be run directly in any CI environment with `clippy` installed.
+
+---
+
+### DEC-RS-013: Format 3 Clean Break to JSON + Zstandard (`window_log >= 27`) and Dependency Cleanup
+- **Choice**: Create `src/cache_format.rs` to decode Format 3 caches strictly as `.json` or `.json.zst` via `zstd::stream::read::Decoder` with `window_log_max(28)` (256 MiB ceiling, safely supporting upstream `rosdistro` `ZSTD_WINDOW_LOG=27` / 128 MiB long-distance matching) streaming directly into `serde_json::from_reader::<_, Value>`. Explicitly reject `.yaml`/`.yaml.gz`/`.yml`/`.yml.gz`/`.gz` Format 3 caches and gzip magic bytes (`[0x1F, 0x8B]`). Remove `flate2` and `regex` from `Cargo.toml`, and drop the `huge_documents` feature from `serde-saphyr` (retaining `serde-saphyr` with `["deserialize"]` exclusively for `index-v4.yaml` parsing in `src/yaml_parse.rs`).
+- **Alternatives Considered**: Keeping Format 3 YAML fallback alongside JSON; buffering full decompressed JSON into a `Vec<u8>` before `serde_json::from_slice`; keeping `regex` for fallback truncation checks.
+- **Rationale**: Matches `shared/mcp_contract.md` clean-break requirement (no legacy Format 3 YAML compatibility, no legacy truncation footer regex). Streaming zstd directly into `serde_json::from_reader` avoids a redundant full-document intermediate copy on large real-world caches while keeping `window_log_max` bounded against crafted memory-exhaustion frames. Removing `flate2` and `regex` trims build time and binary footprint.
+- **Impact / Reversibility**: Isolated in `src/cache_format.rs` and `src/yaml_parse.rs`. Supersedes Format 3 YAML cache usage in `DEC-RS-001` (which now applies strictly to `index-v4.yaml`) and legacy empty-key/sentinel handling in `DEC-RS-010`.
+
+---
+
+### DEC-RS-014: Native Streaming `quick-xml` Pluginlib XML Parser (`src/plugin_xml.rs`)
+- **Choice**: Implement a dedicated streaming `quick-xml 0.42` parser in `src/plugin_xml.rs` handling both `<library path="...">` root elements and `<class_libraries><library path="...">...</library></class_libraries>`, trimming attributes, defaulting missing/blank `name` to `type`, collapsing `<description>` whitespace with entity/char-ref decoding, sorting deterministically by `(xml_path, base_class_type, name, type)`, and logging a `tracing::warn!` while skipping malformed XML entries rather than aborting ingestion.
+- **Alternatives Considered**: DOM XML parsing (`roxmltree`); failing the entire distro ingestion on malformed upstream plugin XML.
+- **Rationale**: Reuses the existing `quick-xml` dependency with zero new crates, matches contract §3.4 verbatim, and isolates upstream malformed plugin XMLs gracefully.
+- **Impact / Reversibility**: Self-contained in `src/plugin_xml.rs` with unit and golden parity tests.
+
+---
+
+### DEC-RS-015: Compact JSON Strings for Postcard-Safe `launch_summary` & `rosdep` Exact Fidelity
+- **Choice**: Store cached `launch_summary` (`FlatInterfaceRecord.launch_summary_json: Option<String>`) and rosdep mappings (`RosdepRecord.raw_json: Option<String>`, `RosdepRecord.resolved_json: String`) as compact JSON strings inside `CatalogSnapshot` rather than `serde_json::Value` or lossy typed structs, parsing on demand for tool responses and OS/version filtering (`filter_rosdep_resolved` / `rosdep_has_non_null_rule`).
+- **Alternatives Considered**: Converting `CatalogSnapshot` prebuilt serialization from `postcard` to JSON/MessagePack; modeling polymorphic `launch_summary` and `rosdep.resolved` with custom typed enums.
+- **Rationale**: `postcard` does not support self-describing `serde_json::Value` (`deserialize_any`), and exact upstream key presence/omission (e.g., `launch_summary.args[*]` omitting `"choices"` when absent while emitting `"description": null`, and polymorphic `rosdep.resolved` specs including explicit `null` OS-version masks) must round-trip with 100% fidelity. Storing canonical compact JSON strings keeps `CatalogSnapshot` 100% `postcard`-serializable with near-zero zstd overhead and exact JSON equality on `get_interface_details` and `get_system_dependency`.
+- **Impact / Reversibility**: Encapsulated inside `src/model.rs`, `src/ingest.rs`, `src/search/mod.rs`, and `src/mcp.rs`.
+
+---
+
+### DEC-RS-016: Prebuilt Format V2 (`PREBUILT_FORMAT_VERSION = 2`) with 5 Tantivy Indexes per Distro
+- **Choice**: Bump `PREBUILT_FORMAT_VERSION` from `1` to `2` in `src/prebuilt.rs` and expand per-distro Tantivy `MmapDirectory` indexes from 3 to 5 (`packages`, `interfaces`, `repos`, `plugins`, `rosdeps`). Enrich `packages` with `interface_content` (flattened definitions + launch summaries) and `plugin_classes`, enrich `interfaces` with `content` (definition text or flattened launch summary), and retain sequential single-threaded 15 MB writer arenas + zero stored fields (`FAST` `u64` `idx` only) across all 5 indexes.
+- **Alternatives Considered**: Reusing a single shared Tantivy index across entity types with a discriminator field; keeping `PREBUILT_FORMAT_VERSION = 1`.
+- **Rationale**: Dedicated per-entity indexes preserve clean BM25 IDF statistics per domain (so large package READMEs never distort short rosdep key or plugin class IDF scores) while zero stored fields keep prebuilt disk footprint minimal. Bumping `PREBUILT_FORMAT_VERSION` guarantees clean rejection of stale Format V1 prebuilt directories with a clear error message.
+- **Impact / Reversibility**: Contained in `src/prebuilt.rs` and `src/search/tantivy_backend.rs`.

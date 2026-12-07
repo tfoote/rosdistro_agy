@@ -242,9 +242,7 @@ fn tokenize_condition(input: &str) -> Result<Vec<CondToken>> {
             '$' => {
                 i += 1;
                 let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
-                {
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
                 if i == start {
@@ -510,9 +508,7 @@ pub fn parse_package_xml(xml: &str, ctx: &ConditionContext) -> Result<ParsedPack
             }
             Ok(Event::CData(e)) => {
                 let content = e.xml10_content();
-                if in_description
-                    || stack.len() == 2
-                    || (stack.len() == 3 && stack[1] == "export")
+                if in_description || stack.len() == 2 || (stack.len() == 3 && stack[1] == "export")
                 {
                     text_buf.push_str(&content);
                 }
@@ -526,9 +522,7 @@ pub fn parse_package_xml(xml: &str, ctx: &ConditionContext) -> Result<ParsedPack
                         .map(str::to_string)
                         .unwrap_or_else(|| format!("&{ref_name};"))
                 };
-                if in_description
-                    || stack.len() == 2
-                    || (stack.len() == 3 && stack[1] == "export")
+                if in_description || stack.len() == 2 || (stack.len() == 3 && stack[1] == "export")
                 {
                     text_buf.push_str(&resolved);
                 }

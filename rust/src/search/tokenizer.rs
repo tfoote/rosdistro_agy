@@ -123,9 +123,8 @@ fn split_camel_case(segment: &str) -> Vec<String> {
         let next = chars.get(i + 1).copied();
 
         let lower_to_upper = prev.is_lowercase() && cur.is_uppercase();
-        let acronym_to_word = prev.is_uppercase()
-            && cur.is_uppercase()
-            && next.is_some_and(|c| c.is_lowercase());
+        let acronym_to_word =
+            prev.is_uppercase() && cur.is_uppercase() && next.is_some_and(|c| c.is_lowercase());
         let digit_to_upper = prev.is_ascii_digit() && cur.is_uppercase();
 
         if lower_to_upper || acronym_to_word || digit_to_upper {
@@ -183,7 +182,10 @@ fn emit_segment(
     if camel_parts.len() > 1 {
         // Also emit alpha-only prefix if full segment ends with digits (e.g., `pointcloud2` -> `pointcloud`)
         let alpha_prefix = full_lower.trim_end_matches(|c: char| c.is_ascii_digit());
-        if alpha_prefix.len() >= 4 && alpha_prefix != full_lower && !emitted_here.contains(&alpha_prefix.to_string()) {
+        if alpha_prefix.len() >= 4
+            && alpha_prefix != full_lower
+            && !emitted_here.contains(&alpha_prefix.to_string())
+        {
             emitted_here.push(alpha_prefix.to_string());
         }
 
@@ -198,7 +200,10 @@ fn emit_segment(
             }
             // Strip trailing digits from long subtokens (e.g., `cloud2` -> `cloud`)
             let p_alpha = p_lower.trim_end_matches(|c: char| c.is_ascii_digit());
-            if p_alpha.len() >= 4 && p_alpha != p_lower && !emitted_here.contains(&p_alpha.to_string()) {
+            if p_alpha.len() >= 4
+                && p_alpha != p_lower
+                && !emitted_here.contains(&p_alpha.to_string())
+            {
                 emitted_here.push(p_alpha.to_string());
             }
         }
@@ -245,5 +250,12 @@ mod tests {
             ros_text_terms("msg/LaserScan.msg"),
             vec!["msg", "laserscan", "laser", "scan"]
         );
+        // C++ :: namespace splitting (§7.1)
+        let ns = ros_text_terms("nav2_core::GlobalPlanner");
+        assert!(ns.contains(&"nav2".to_string()));
+        assert!(ns.contains(&"core".to_string()));
+        assert!(ns.contains(&"globalplanner".to_string()));
+        assert!(ns.contains(&"global".to_string()));
+        assert!(ns.contains(&"planner".to_string()));
     }
 }

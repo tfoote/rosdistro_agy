@@ -17,8 +17,8 @@ use rosdistro_mcp::search::tantivy_backend::TantivySearchBackend;
 use rosdistro_mcp::state::{CatalogState, spawn_refresh_loop};
 
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info,tantivy=warn"));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,tantivy=warn"));
     // CRITICAL (§1.1): ALL logs go strictly to stderr so stdout remains 100% pure JSON-RPC in stdio mode!
     tracing_subscriber::fmt()
         .with_env_filter(filter)

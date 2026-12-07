@@ -1,10 +1,4 @@
-use std::sync::LazyLock;
-
-use regex::Regex;
 use url::Url;
-
-static TRUNCATION_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Truncated content at \d+ of \d+ lines$").expect("valid regex"));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SynthesizedUrls {
@@ -16,7 +10,7 @@ pub struct SynthesizedUrls {
     pub supports_subpaths: bool,
 }
 
-/// Normalize git/SSH/HTTP repository URIs per contract §3.4:
+/// Normalize git/SSH/HTTP repository URIs per contract §3.8:
 /// - `git@host:owner/repo(.git)` -> `https://host/owner/repo`
 /// - `git://host/path(.git)` -> `https://host/path`
 /// - strip trailing `/` and trailing `.git`.
@@ -41,7 +35,7 @@ pub fn normalize_repo_uri(uri: &str) -> String {
     clean
 }
 
-/// Synthesize deterministic repo/package `browse_uri`, `raw_uri`, and `docs_uri` per contract §3.4.
+/// Synthesize deterministic repo/package `browse_uri`, `raw_uri`, and `docs_uri` per contract §3.8.
 pub fn synthesize_urls(
     uri: &str,
     browse_ref: &str,
@@ -72,7 +66,9 @@ pub fn synthesize_urls(
     let (repo_browse_uri, repo_raw_uri, supports_subpaths) = if host == "github.com" {
         (
             format!("https://github.com/{path}/tree/{browse_ref}"),
-            Some(format!("https://raw.githubusercontent.com/{path}/{raw_ref}")),
+            Some(format!(
+                "https://raw.githubusercontent.com/{path}/{raw_ref}"
+            )),
             true,
         )
     } else if host == "gitlab.com" || host.contains("gitlab") {
@@ -146,7 +142,7 @@ pub fn file_urls(
     (browse, raw)
 }
 
-/// Extract interface short name per contract §3.5.
+/// Extract interface short name per contract §3.9.
 pub fn short_interface_name(kind: &str, rel_path: &str) -> String {
     let fname = rel_path.rsplit('/').next().unwrap_or(rel_path);
     match kind {
@@ -175,20 +171,7 @@ pub fn short_interface_name(kind: &str, rel_path: &str) -> String {
     }
 }
 
-/// Detect whether cached doc content was truncated by `rosdistro` V3 cache builder (§3.1).
-pub fn is_doc_truncated(content: Option<&str>) -> bool {
-    let Some(text) = content else {
-        return false;
-    };
-    let trimmed = text.trim_end();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let last_line = trimmed.lines().last().unwrap_or("");
-    TRUNCATION_RE.is_match(last_line)
-}
-
-/// Infer RST vs Markdown filename for repo-root docs (`README` / `CONTRIBUTING`) per §3.4.
+/// Infer RST vs Markdown filename for repo-root docs (`README` / `CONTRIBUTING`) per §3.8.
 pub fn looks_like_rst(content: &str) -> bool {
     content.contains(".. ") || content.contains("`_") || content.contains("::\n")
 }
@@ -202,7 +185,12 @@ pub fn expand_release_tag(template: &str, package: &str, release_version: &str) 
         .replace("{upstream_version}", upstream)
 }
 
-/// Derive an extended cache URL from a standard `distribution_cache` URL per contract §1.2.
+/// Derive a Format 3 JSON+Zstd extended cache URL from a standard `distribution_cache` URL per contract §1.2:
+/// - `*-cache.yaml.gz` -> `*-extended-cache.json.zst`
+/// - `*-cache.yaml`    -> `*-extended-cache.json`
+/// - `*.yaml.gz`       -> `*-extended.json.zst`
+/// - `*.yaml`          -> `*-extended.json`
+/// - otherwise `<base>-extended` (preserving `?query`).
 pub fn derive_extended_cache_url(distribution_cache_url: &str) -> String {
     let (base, query) = match distribution_cache_url.split_once('?') {
         Some((b, q)) => (b, Some(q)),
@@ -210,13 +198,13 @@ pub fn derive_extended_cache_url(distribution_cache_url: &str) -> String {
     };
 
     let derived = if let Some(prefix) = base.strip_suffix("-cache.yaml.gz") {
-        format!("{prefix}-extended-cache.yaml.gz")
+        format!("{prefix}-extended-cache.json.zst")
     } else if let Some(prefix) = base.strip_suffix("-cache.yaml") {
-        format!("{prefix}-extended-cache.yaml")
+        format!("{prefix}-extended-cache.json")
     } else if let Some(prefix) = base.strip_suffix(".yaml.gz") {
-        format!("{prefix}-extended.yaml.gz")
+        format!("{prefix}-extended.json.zst")
     } else if let Some(prefix) = base.strip_suffix(".yaml") {
-        format!("{prefix}-extended.yaml")
+        format!("{prefix}-extended.json")
     } else {
         format!("{base}-extended")
     };

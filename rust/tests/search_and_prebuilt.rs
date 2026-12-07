@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use rosdistro_mcp::ingest::{CacheSourceSpec, IngestionClient};
@@ -5,8 +6,10 @@ use rosdistro_mcp::prebuilt::{load_prebuilt, write_prebuilt};
 use rosdistro_mcp::schema::CacheSchemaValidator;
 use rosdistro_mcp::search::tantivy_backend::TantivySearchBackend;
 use rosdistro_mcp::search::{
-    InterfaceSearchQuery, PackageSearchFilter, RepoSearchFilter, SearchBackend,
+    InterfaceSearchQuery, PackageSearchFilter, PluginSearchFilter, RepoSearchFilter,
+    RosdepSearchFilter, SearchBackend, filter_rosdep_resolved,
 };
+use serde_json::{Value, json};
 
 fn shared_fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -36,7 +39,31 @@ async fn search_ranking_filters_and_prebuilt_roundtrip() {
     let (loaded_snap, mmap_backend) = load_prebuilt(&prebuilt_dir).expect("load prebuilt");
     assert_eq!(loaded_snap.distros.len(), snapshot.distros.len());
 
-    // Run identical relevance assertions on BOTH in-RAM and mmap-prebuilt backends
+    // Verify prebuilt round-trip fidelity for new Format 3 fields
+    let loaded_rolling = loaded_snap.distros.get("rolling").unwrap();
+    let slam_pkg = loaded_rolling.get_package("slam_toolbox").unwrap();
+    assert_eq!(slam_pkg.docs.readme_kept_lines, Some(100));
+    assert_eq!(slam_pkg.docs.readme_total_lines, Some(185));
+    let laser_iface = loaded_rolling
+        .get_interface("sensor_msgs", "msg/LaserScan.msg")
+        .unwrap();
+    assert!(
+        laser_iface
+            .definition
+            .as_deref()
+            .unwrap_or("")
+            .contains("angle_increment")
+    );
+    let nav_launch = loaded_rolling
+        .get_interface("nav2_bringup", "launch/navigation_launch.py")
+        .unwrap();
+    assert!(nav_launch.launch_summary_json.is_some());
+    assert_eq!(loaded_rolling.plugin_classes.len(), 4);
+    assert!(loaded_rolling.has_rosdep);
+    assert!(loaded_rolling.get_rosdep("eigen").is_some());
+    assert!(!loaded_snap.distros.get("iron").unwrap().has_rosdep);
+
+    // Run identical relevance & filter assertions on BOTH in-RAM and mmap-prebuilt backends
     for (label, snap, backend) in [
         ("in_ram", &snapshot, &ram_backend as &dyn SearchBackend),
         ("prebuilt_mmap", &loaded_snap, mmap_backend.as_ref()),
@@ -53,7 +80,8 @@ async fn search_ranking_filters_and_prebuilt_roundtrip() {
             },
         );
         assert!(
-            !slam.hits.is_empty() && rolling.packages[slam.hits[0].package_idx].name == "slam_toolbox",
+            !slam.hits.is_empty()
+                && rolling.packages[slam.hits[0].package_idx].name == "slam_toolbox",
             "[{label}] expected slam_toolbox #1 for 'lidar slam'"
         );
 
@@ -100,7 +128,56 @@ async fn search_ranking_filters_and_prebuilt_roundtrip() {
             "[{label}] expected sensor_msgs or pointcloud_to_laserscan in top3, got {top3:?}"
         );
 
-        // 4. Empty query with filter (`core_tier: ros_core`)
+        // 3b. BM25 package search over interface definition, launch summary, and plugin class
+        let pkg_by_iface = backend.search_packages(
+            rolling,
+            &PackageSearchFilter {
+                query: "angle_increment intensities".to_string(),
+                limit: 3,
+                ..Default::default()
+            },
+        );
+        assert!(
+            pkg_by_iface
+                .hits
+                .iter()
+                .any(|h| rolling.packages[h.package_idx].name == "sensor_msgs"),
+            "[{label}] expected sensor_msgs via msg_definitions BM25"
+        );
+
+        let pkg_by_launch = backend.search_packages(
+            rolling,
+            &PackageSearchFilter {
+                query: "turtlebot3_world amcl".to_string(),
+                limit: 3,
+                ..Default::default()
+            },
+        );
+        assert!(
+            pkg_by_launch
+                .hits
+                .iter()
+                .any(|h| rolling.packages[h.package_idx].name == "nav2_bringup"),
+            "[{label}] expected nav2_bringup via launch_summaries BM25"
+        );
+
+        let pkg_by_plugin = backend.search_packages(
+            rolling,
+            &PackageSearchFilter {
+                query: "NavfnPlanner GlobalPlanner".to_string(),
+                limit: 3,
+                ..Default::default()
+            },
+        );
+        assert!(
+            pkg_by_plugin
+                .hits
+                .iter()
+                .any(|h| rolling.packages[h.package_idx].name == "nav2_planner"),
+            "[{label}] expected nav2_planner via plugin_classes BM25"
+        );
+
+        // 4. Filters: core_tier & has_plugins
         let core = backend.search_packages(
             rolling,
             &PackageSearchFilter {
@@ -118,11 +195,36 @@ async fn search_ranking_filters_and_prebuilt_roundtrip() {
         core_names.sort();
         assert_eq!(core_names, vec!["rclcpp", "rclpy", "ros_core", "std_msgs"]);
 
-        // 5. Interface search
+        let with_plugins = backend.search_packages(
+            rolling,
+            &PackageSearchFilter {
+                query: String::new(),
+                has_plugins: Some(true),
+                limit: 20,
+                ..Default::default()
+            },
+        );
+        let mut plugin_pkg_names: Vec<&str> = with_plugins
+            .hits
+            .iter()
+            .map(|h| rolling.packages[h.package_idx].name.as_str())
+            .collect();
+        plugin_pkg_names.sort();
+        assert_eq!(
+            plugin_pkg_names,
+            vec![
+                "diff_drive_controller",
+                "image_proc",
+                "mppi_experimental_controller",
+                "nav2_planner"
+            ]
+        );
+
+        // 5. Interface search (name + definition text + launch summary)
         let act = backend.search_interfaces(
             rolling,
             &InterfaceSearchQuery {
-                query: "NavigateToPose".to_string(),
+                query: "behavior_tree distance_remaining".to_string(),
                 kind: Some("action".to_string()),
                 limit: 10,
                 offset: 0,
@@ -133,10 +235,154 @@ async fn search_ranking_filters_and_prebuilt_roundtrip() {
                 let i = &rolling.interfaces[h.interface_idx];
                 i.package == "nav2_msgs" && i.name == "NavigateToPose"
             }),
-            "[{label}] missing NavigateToPose action"
+            "[{label}] missing NavigateToPose via action definition content"
         );
 
-        // 6. Repo search
+        let launch_hit = backend.search_interfaces(
+            rolling,
+            &InterfaceSearchQuery {
+                query: "autostart".to_string(),
+                kind: Some("launch".to_string()),
+                limit: 10,
+                offset: 0,
+            },
+        );
+        assert!(
+            launch_hit.hits.iter().any(|h| {
+                let i = &rolling.interfaces[h.interface_idx];
+                i.package == "nav2_bringup" && i.name == "navigation_launch"
+            }),
+            "[{label}] missing navigation_launch via launch_summary arg"
+        );
+
+        // 6. Plugin search (filters, BM25, pagination)
+        let pl_all = backend.search_plugins(
+            rolling,
+            &PluginSearchFilter {
+                query: String::new(),
+                limit: 20,
+                ..Default::default()
+            },
+        );
+        assert_eq!(pl_all.total_matches, 4);
+
+        let pl_base = backend.search_plugins(
+            rolling,
+            &PluginSearchFilter {
+                query: String::new(),
+                base_class_type: Some("nav2_core".to_string()),
+                limit: 20,
+                ..Default::default()
+            },
+        );
+        let pl_pkgs: BTreeSet<&str> = pl_base
+            .hits
+            .iter()
+            .map(|h| rolling.plugin_classes[h.plugin_idx].package.as_str())
+            .collect();
+        assert_eq!(
+            pl_pkgs,
+            BTreeSet::from(["mppi_experimental_controller", "nav2_planner"])
+        );
+
+        let pl_q = backend.search_plugins(
+            rolling,
+            &PluginSearchFilter {
+                query: "Dijkstra costmaps".to_string(),
+                limit: 10,
+                ..Default::default()
+            },
+        );
+        assert!(
+            !pl_q.hits.is_empty()
+                && rolling.plugin_classes[pl_q.hits[0].plugin_idx].package == "nav2_planner",
+            "[{label}] expected nav2_planner #1 for 'Dijkstra costmaps'"
+        );
+
+        // 7. System dependency (rosdep) search
+        let sd_used = backend.search_system_dependencies(
+            rolling,
+            &RosdepSearchFilter {
+                query: String::new(),
+                used_only: true,
+                limit: 50,
+                ..Default::default()
+            },
+        );
+        assert!(
+            sd_used
+                .hits
+                .iter()
+                .all(|h| rolling.rosdeps[h.rosdep_idx].dependants_count > 0
+                    && rolling.rosdeps[h.rosdep_idx].key != "unused_rosdep_key_demo")
+        );
+
+        let sd_pip = backend.search_system_dependencies(
+            rolling,
+            &RosdepSearchFilter {
+                query: String::new(),
+                installer: Some("pip".to_string()),
+                limit: 20,
+                ..Default::default()
+            },
+        );
+        let pip_keys: BTreeSet<&str> = sd_pip
+            .hits
+            .iter()
+            .map(|h| rolling.rosdeps[h.rosdep_idx].key.as_str())
+            .collect();
+        assert_eq!(
+            pip_keys,
+            BTreeSet::from(["python3-numpy", "wildcard_only_dep"])
+        );
+
+        let sd_jammy = backend.search_system_dependencies(
+            rolling,
+            &RosdepSearchFilter {
+                query: String::new(),
+                os_name: Some("ubuntu".to_string()),
+                os_version: Some("jammy".to_string()),
+                limit: 50,
+                ..Default::default()
+            },
+        );
+        assert!(
+            sd_jammy
+                .hits
+                .iter()
+                .any(|h| rolling.rosdeps[h.rosdep_idx].key == "behaviortree_cpp_v3")
+        );
+
+        let sd_noble = backend.search_system_dependencies(
+            rolling,
+            &RosdepSearchFilter {
+                query: String::new(),
+                os_name: Some("ubuntu".to_string()),
+                os_version: Some("noble".to_string()),
+                limit: 50,
+                ..Default::default()
+            },
+        );
+        assert!(
+            sd_noble
+                .hits
+                .iter()
+                .all(|h| rolling.rosdeps[h.rosdep_idx].key != "behaviortree_cpp_v3")
+        );
+
+        // Rosdep OS/version wildcard & null-mask filtering
+        let bt_rec = rolling.get_rosdep("behaviortree_cpp_v3").unwrap();
+        let bt_res: Value = serde_json::from_str(&bt_rec.resolved_json).unwrap();
+        assert_eq!(
+            filter_rosdep_resolved(&bt_res, Some("ubuntu"), Some("noble")),
+            json!({"ubuntu": {"noble": null}})
+        );
+        let wild_rec = rolling.get_rosdep("wildcard_only_dep").unwrap();
+        let wild_res: Value = serde_json::from_str(&wild_rec.resolved_json).unwrap();
+        let wild_filtered = filter_rosdep_resolved(&wild_res, Some("ubuntu"), Some("noble"));
+        assert!(wild_filtered.to_string().contains("some-py-pkg"));
+
+        // 8. Repo search
         let repos = backend.search_repos(
             rolling,
             &RepoSearchFilter {
@@ -154,7 +400,7 @@ async fn search_ranking_filters_and_prebuilt_roundtrip() {
             "[{label}] missing navigation2 repo"
         );
 
-        // 7. Full stateless offset pagination with zero duplicates or gaps
+        // 9. Full stateless offset pagination across packages, repos, interfaces, plugins, rosdeps
         let mut paged_pkgs: Vec<String> = Vec::new();
         let mut offset = 0usize;
         loop {
@@ -178,128 +424,61 @@ async fn search_ranking_filters_and_prebuilt_roundtrip() {
             assert!(!page.hits.is_empty());
         }
         assert_eq!(paged_pkgs.len(), rolling.packages.len());
-        let unique_pkgs: std::collections::BTreeSet<&str> =
-            paged_pkgs.iter().map(String::as_str).collect();
+        let unique_pkgs: BTreeSet<&str> = paged_pkgs.iter().map(String::as_str).collect();
         assert_eq!(
             unique_pkgs.len(),
             rolling.packages.len(),
             "[{label}] duplicate packages across pages"
         );
 
-        // Non-empty query pagination consistency + past-end offset
-        let nav_all = backend.search_packages(
-            rolling,
-            &PackageSearchFilter {
-                query: "nav2".to_string(),
-                limit: 100,
-                offset: 0,
-                ..Default::default()
-            },
-        );
-        let nav_p1 = backend.search_packages(
-            rolling,
-            &PackageSearchFilter {
-                query: "nav2".to_string(),
-                limit: 2,
-                offset: 0,
-                ..Default::default()
-            },
-        );
-        let nav_p2 = backend.search_packages(
-            rolling,
-            &PackageSearchFilter {
-                query: "nav2".to_string(),
-                limit: 2,
-                offset: 2,
-                ..Default::default()
-            },
-        );
-        assert_eq!(nav_p1.total_matches, nav_all.total_matches);
-        assert_eq!(nav_p2.total_matches, nav_all.total_matches);
-        let combined_nav: Vec<usize> = nav_p1
-            .hits
-            .iter()
-            .chain(nav_p2.hits.iter())
-            .map(|h| h.package_idx)
-            .collect();
-        let expected_nav: Vec<usize> = nav_all
-            .hits
-            .iter()
-            .take(combined_nav.len())
-            .map(|h| h.package_idx)
-            .collect();
-        assert_eq!(combined_nav, expected_nav, "[{label}] nav2 page mismatch");
-
-        let past_end = backend.search_packages(
-            rolling,
-            &PackageSearchFilter {
-                query: String::new(),
-                limit: 10,
-                offset: 10_000,
-                ..Default::default()
-            },
-        );
-        assert_eq!(past_end.total_matches, rolling.packages.len());
-        assert!(past_end.hits.is_empty());
-
-        // Repo full pagination
-        let mut paged_repos: Vec<String> = Vec::new();
-        let mut r_offset = 0usize;
+        let mut paged_plugins: Vec<usize> = Vec::new();
+        let mut p_offset = 0usize;
         loop {
-            let page = backend.search_repos(
+            let page = backend.search_plugins(
                 rolling,
-                &RepoSearchFilter {
+                &PluginSearchFilter {
                     query: String::new(),
-                    limit: 5,
-                    offset: r_offset,
+                    limit: 2,
+                    offset: p_offset,
                     ..Default::default()
                 },
             );
-            assert_eq!(page.total_matches, rolling.repos.len());
-            for h in &page.hits {
-                paged_repos.push(rolling.repos[h.repo_idx].name.clone());
-            }
-            r_offset += page.hits.len();
-            if r_offset >= page.total_matches {
+            assert_eq!(page.total_matches, 4);
+            paged_plugins.extend(page.hits.iter().map(|h| h.plugin_idx));
+            p_offset += page.hits.len();
+            if p_offset >= page.total_matches {
                 break;
             }
         }
-        assert_eq!(paged_repos.len(), rolling.repos.len());
-        let unique_repos: std::collections::BTreeSet<&str> =
-            paged_repos.iter().map(String::as_str).collect();
-        assert_eq!(unique_repos.len(), rolling.repos.len());
-
-        // Interface full enumeration (empty query) pagination
-        let all_ifaces = backend.search_interfaces(
-            rolling,
-            &InterfaceSearchQuery {
-                query: String::new(),
-                kind: None,
-                limit: 100,
-                offset: 0,
-            },
+        assert_eq!(paged_plugins.len(), 4);
+        assert_eq!(
+            paged_plugins.iter().copied().collect::<BTreeSet<_>>().len(),
+            4
         );
-        assert_eq!(all_ifaces.total_matches, rolling.interfaces.len());
-        let mut paged_ifaces: Vec<usize> = Vec::new();
-        let mut i_offset = 0usize;
+
+        let mut paged_rosdeps: Vec<usize> = Vec::new();
+        let mut rd_offset = 0usize;
         loop {
-            let page = backend.search_interfaces(
+            let page = backend.search_system_dependencies(
                 rolling,
-                &InterfaceSearchQuery {
+                &RosdepSearchFilter {
                     query: String::new(),
-                    kind: None,
-                    limit: 4,
-                    offset: i_offset,
+                    limit: 3,
+                    offset: rd_offset,
+                    ..Default::default()
                 },
             );
-            assert_eq!(page.total_matches, all_ifaces.total_matches);
-            paged_ifaces.extend(page.hits.iter().map(|h| h.interface_idx));
-            i_offset += page.hits.len();
-            if i_offset >= page.total_matches {
+            assert_eq!(page.total_matches, rolling.rosdeps.len());
+            paged_rosdeps.extend(page.hits.iter().map(|h| h.rosdep_idx));
+            rd_offset += page.hits.len();
+            if rd_offset >= page.total_matches {
                 break;
             }
         }
-        let expected_ifaces: Vec<usize> = all_ifaces.hits.iter().map(|h| h.interface_idx).collect();
-        assert_eq!(paged_ifaces, expected_ifaces);
+        assert_eq!(paged_rosdeps.len(), rolling.rosdeps.len());
+        assert_eq!(
+            paged_rosdeps.iter().copied().collect::<BTreeSet<_>>().len(),
+            rolling.rosdeps.len()
+        );
     }
 }

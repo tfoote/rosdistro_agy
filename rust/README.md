@@ -1,15 +1,19 @@
 # `rosdistro-mcp` (Rust Implementation)
 
-High-performance, 100% offline-capable **ROS Distro V3 Extended Cache MCP Server** written in Rust, implementing [`shared/mcp_contract.md`](../shared/mcp_contract.md) and strict Draft 2020-12 contract validation against [`shared/rosdistro_cache_3.schema.json`](../shared/rosdistro_cache_3.schema.json).
+High-performance, 100% offline-capable **ROS Distro Format 3 Extended Cache MCP Server** written in Rust, implementing [`shared/mcp_contract.md`](../shared/mcp_contract.md) and strict Draft 2020-12 contract validation against [`shared/rosdistro_cache_3.schema.json`](../shared/rosdistro_cache_3.schema.json).
 
 ## Highlights
 
 - **100% Self-Contained**: Never makes external HTTP calls to GitHub, GitLab, `rosdep`, PyPI, or Debian at index or query time (only `--index-url` polling uses HTTP when pointed at a remote `index-v4.yaml`).
-- **Strict Draft 2020-12 Schema Validation**: Embeds `rosdistro_cache_3.schema.json` verbatim (overridable via `--schema-path`) and validates every parsed YAML payload (`&`/`*` anchors/aliases resolved via `serde-saphyr`) before indexing.
-- **Native REP-127 / REP-140 / REP-149 `package.xml` Parser**: Streaming `quick-xml` parser + recursive-descent REP-149 condition evaluator achieving 100% parity with `catkin_pkg` on `shared/fixtures/golden_expected.json`.
-- **Tantivy BM25 + ROS-Aware Ranking**: Custom `RosTextTokenizer` (`CamelCase`, `snake_case`, `kebab-case`, slashes, dots, ASCII folding) + ROS quality blending (`released`, `dependants_count`, `stars`, `last_commit_time` decay, `core_tier`, deprecation penalty) behind a clean `SearchBackend` trait ready for future hybrid embeddings.
+- **Format 3 JSON + Zstandard Wire Format**: Natively ingests `<distro>-extended-cache.json` and `<distro>-extended-cache.json.zst` (streaming `zstd` decompression with `window_log >= 27` / 128 MiB LDM window directly into `serde_json`), rejecting legacy Format 3 YAML caches cleanly. `serde-saphyr` is retained strictly for `index-v4.yaml`.
+- **Strict Draft 2020-12 Schema Validation**: Embeds `rosdistro_cache_3.schema.json` verbatim (overridable via `--schema-path`) and validates every parsed JSON payload via `jsonschema` (Draft 2020-12, offline-only) before indexing.
+- **Native `quick-xml` Parsers**:
+  - REP-127 / REP-140 / REP-149 `package.xml` streaming parser + recursive-descent condition evaluator (`$ROS_DISTRO`, `$ROS_VERSION`, `$ROS_PYTHON_VERSION`) achieving 100% parity with `catkin_pkg`.
+  - Pluginlib XML parser (`<library>` and `<class_libraries><library>`) for `plugin_definitions`.
+- **Deep Format 3 Catalog Coverage**: Indexes interface definitions (`msg_definitions`, `srv_definitions`, `action_definitions`), structured `launch_summaries`, parsed `plugin_classes`, structured `_truncation` line counts (`kept_lines` / `total_lines`), self-describing distribution metadata (`distribution_type`, `distribution_status`, `python_version`), and `rosdep_resources` with exact `*` wildcard OS/version resolution.
+- **Tantivy BM25 + ROS-Aware Ranking**: Custom `RosTextTokenizer` (`CamelCase`, `snake_case`, `kebab-case`, `::` namespaces, slashes, dots, ASCII folding) + ROS quality blending (`released`, `dependants_count`, `stars`, `last_commit_time` decay, `core_tier`, deprecation penalty) across 5 dedicated per-distro indexes (`packages`, `interfaces`, `repos`, `plugins`, `rosdeps`) behind a clean `SearchBackend` trait.
 - **Zero-Downtime Hot Reload**: Lock-free `ArcSwap` snapshot swapping with HTTP `ETag`/`Last-Modified` (`304 Not Modified`) polling and local `mtime` + `SHA-256` watching. Corrupt reloads are rejected while keeping the last known-good snapshot live and surfacing diagnostics on `/readyz`.
-- **Fast `--prebuild` Artifacts**: Serializes `CatalogSnapshot` via `postcard` + `zstd` alongside mmap-backed Tantivy `MmapDirectory` indexes (~1.1 MiB on disk and ~44 MiB steady-state RSS for 3,000 packages).
+- **Fast `--prebuild` Artifacts (Format V2)**: Serializes `CatalogSnapshot` via `postcard` + `zstd` alongside mmap-backed Tantivy `MmapDirectory` indexes for sub-20ms cold boot.
 - **Dual MCP Transports**: Stateless Streamable HTTP (`/mcp` + `/healthz` + `/readyz`) via `rmcp` + `axum`, plus clean `--transport stdio` (all logs strictly to `stderr`).
 
 ## Building
@@ -21,7 +25,7 @@ cargo build --release
 
 ## Usage
 
-### Serve from a Local V3 Cache Directory (HTTP)
+### Serve from a Local Format 3 Cache Directory (HTTP)
 
 ```bash
 ./target/release/rosdistro-mcp \
@@ -30,6 +34,8 @@ cargo build --release
   --port 8000 \
   --cache-dir ../shared/fixtures
 ```
+
+Discovers `<distro>-extended-cache.json` and `<distro>-extended-cache.json.zst` (preferring `.json` when both exist).
 
 ### Serve from an `index-v4.yaml` URL with Background Polling
 
@@ -74,24 +80,37 @@ All logs are written strictly to `stderr`; `stdout` carries only newline-delimit
 ### Strict Contract Validation (`--validate-only`)
 
 ```bash
-# Validate a directory of V3 caches
+# Validate a directory of Format 3 caches (.json / .json.zst)
 ./target/release/rosdistro-mcp --validate-only --cache-dir ../shared/fixtures
 
 # Validate specific cache files
-./target/release/rosdistro-mcp --validate-only ../shared/fixtures/rolling-extended-cache.yaml
+./target/release/rosdistro-mcp --validate-only \
+  ../shared/fixtures/rolling-extended-cache.json \
+  ../shared/fixtures/humble-extended-cache.json.zst
 ```
 
 ## MCP Surface
 
-- **9 Tools**: `list_distros`, `search_packages`, `get_package`, `get_package_docs`, `get_package_dependencies`, `search_interfaces`, `search_repos`, `get_repo`, `compare_package_distros`.
-- **5 Resources**: `ros://distros`, `ros://distro/{distro}/package/{pkg}`, `ros://distro/{distro}/package/{pkg}/readme`, `ros://distro/{distro}/package/{pkg}/changelog`, `ros://distro/{distro}/repo/{repo}`.
-- **2 Prompts**: `find_existing_ros_packages`, `assess_package_suitability`.
+- **13 Tools**:
+  - Discovery & Metadata: `list_distros`, `search_packages`, `get_package`, `get_package_docs`, `get_package_dependencies`, `search_repos`, `get_repo`, `compare_package_distros`
+  - Interfaces & Launch: `search_interfaces`, `get_interface_details`
+  - Plugins: `search_plugins`
+  - System Dependencies (`rosdep`): `search_system_dependencies`, `get_system_dependency`
+- **7 Resources**:
+  - `ros://distros`
+  - `ros://distro/{distro}/package/{pkg}`
+  - `ros://distro/{distro}/package/{pkg}/readme`
+  - `ros://distro/{distro}/package/{pkg}/changelog`
+  - `ros://distro/{distro}/repo/{repo}`
+  - `ros://distro/{distro}/package/{pkg}/interface/{kind}/{name}`
+  - `ros://distro/{distro}/system_dep/{key}`
+- **3 Prompts**: `find_existing_ros_packages`, `assess_package_suitability`, `compose_ros_application`.
 - **Ops HTTP Endpoints**: `GET /healthz`, `GET /readyz`.
 
 ## Testing & Verification
 
 ```bash
-# Unit & integration tests (golden parity, schema validation, REP-149, Tantivy & prebuild, reload)
+# Unit & integration tests (golden parity, schema validation, REP-149, pluginlib XML, Tantivy & prebuild, reload)
 cargo test --all-targets
 
 # Zero-warning strict compilation check

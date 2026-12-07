@@ -8,7 +8,7 @@ use crate::model::CatalogSnapshot;
 use crate::search::SearchBackend;
 use crate::search::tantivy_backend::TantivySearchBackend;
 
-pub const PREBUILT_FORMAT_VERSION: u32 = 1;
+pub const PREBUILT_FORMAT_VERSION: u32 = 2;
 const MANIFEST_FILE: &str = "manifest.json";
 const SNAPSHOT_FILE: &str = "snapshot.postcard.zst";
 const TANTIVY_DIR: &str = "tantivy";
@@ -48,8 +48,12 @@ pub fn write_prebuilt(
         .context("failed to serialize CatalogSnapshot with postcard")?;
     let compressed = zstd::bulk::compress(&postcard_bytes, ZSTD_LEVEL)
         .context("failed to zstd-compress postcard snapshot")?;
-    std::fs::write(output_dir.join(SNAPSHOT_FILE), compressed)
-        .with_context(|| format!("failed to write {}", output_dir.join(SNAPSHOT_FILE).display()))?;
+    std::fs::write(output_dir.join(SNAPSHOT_FILE), compressed).with_context(|| {
+        format!(
+            "failed to write {}",
+            output_dir.join(SNAPSHOT_FILE).display()
+        )
+    })?;
 
     // 2. Build mmap-backed Tantivy indexes directly on disk
     let tantivy_root = output_dir.join(TANTIVY_DIR);
@@ -63,8 +67,12 @@ pub fn write_prebuilt(
         distros: snapshot.distros.keys().cloned().collect(),
     };
     let manifest_json = serde_json::to_string_pretty(&manifest)?;
-    std::fs::write(output_dir.join(MANIFEST_FILE), manifest_json)
-        .with_context(|| format!("failed to write {}", output_dir.join(MANIFEST_FILE).display()))?;
+    std::fs::write(output_dir.join(MANIFEST_FILE), manifest_json).with_context(|| {
+        format!(
+            "failed to write {}",
+            output_dir.join(MANIFEST_FILE).display()
+        )
+    })?;
 
     Ok(())
 }
@@ -78,14 +86,13 @@ pub fn load_prebuilt(prebuilt_dir: &Path) -> Result<(CatalogSnapshot, Arc<dyn Se
         );
     }
 
-    let manifest_raw = std::fs::read_to_string(prebuilt_dir.join(MANIFEST_FILE)).with_context(
-        || {
+    let manifest_raw =
+        std::fs::read_to_string(prebuilt_dir.join(MANIFEST_FILE)).with_context(|| {
             format!(
                 "failed to read prebuilt manifest {}",
                 prebuilt_dir.join(MANIFEST_FILE).display()
             )
-        },
-    )?;
+        })?;
     let manifest: PrebuiltManifest =
         serde_json::from_str(&manifest_raw).context("failed to parse prebuilt manifest.json")?;
     if manifest.format_version != PREBUILT_FORMAT_VERSION {

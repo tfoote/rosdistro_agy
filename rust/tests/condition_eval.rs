@@ -65,7 +65,10 @@ fn parses_format_1_2_3_and_edge_cases() {
     assert_eq!(p1.format, 1);
     assert_eq!(p1.name, "legacy_pkg");
     assert_eq!(p1.version, "1.2.3");
-    assert_eq!(p1.description, "Multi-line description with & entities <ok> A.");
+    assert_eq!(
+        p1.description,
+        "Multi-line description with & entities <ok> A."
+    );
     assert_eq!(p1.build_type, "catkin");
     assert!(p1.is_deprecated);
     assert_eq!(p1.deprecated.as_deref(), Some(""));
