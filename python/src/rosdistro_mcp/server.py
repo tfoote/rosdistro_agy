@@ -1,4 +1,4 @@
-"""MCP Server definition: 9 Tools, 5 Resources, 2 Prompts, and /healthz + /readyz HTTP routes."""
+"""MCP Server definition: 13 Tools, 7 Resources, 3 Prompts, and /healthz + /readyz HTTP routes."""
 
 from __future__ import annotations
 
@@ -38,11 +38,15 @@ def _tool_error(exc: QueryError) -> ToolError:
 
 
 def create_mcp_server(state: AppState) -> MCPServer[Any]:
-    """Create and configure the MCPServer with all 9 tools, 5 resources, 2 prompts, and ops routes."""
+    """Create and configure the MCPServer with all 13 tools, 7 resources, 3 prompts, and ops routes."""
     mcp = MCPServer(
         name="rosdistro-mcp",
-        title="ROS Distro V3 Extended Cache MCP Server",
-        description="Offline-capable MCP server for searching and inspecting ROS distributions, packages, repositories, dependencies, interfaces, and documentation from V3 extended caches.",
+        title="ROS Distro Format 3 Extended Cache MCP Server",
+        description=(
+            "Offline-capable MCP server for searching and inspecting ROS distributions, packages, "
+            "repositories, dependencies, interface definitions, launch summaries, pluginlib classes, "
+            "rosdep system dependencies, and documentation from Format 3 JSON+zstd extended caches."
+        ),
         version=__version__,
         log_level="WARNING",
     )
@@ -63,11 +67,11 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
         return JSONResponse(payload, status_code=status_code)
 
     # ------------------------------------------------------------------
-    # 9 MCP Tools (§4)
+    # 13 MCP Tools (§4)
     # ------------------------------------------------------------------
 
     @mcp.tool(
-        description="List loaded ROS distributions, their status, package/repo counts, platforms, and cache configuration summary.",
+        description="List loaded ROS distributions, their status, package/repo/plugin/interface/rosdep counts, platforms, and cache configuration summary.",
         structured_output=False,
     )
     def list_distros() -> str:
@@ -77,7 +81,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
             raise _tool_error(exc) from exc
 
     @mcp.tool(
-        description="Search ROS packages in a distribution using full-text BM25 + ROS-aware quality ranking and structured filters (supports stateless offset/limit pagination).",
+        description="Search ROS packages in a distribution using full-text BM25 (including interface defs, launch summaries, and plugin classes) + ROS-aware quality ranking and structured filters (supports stateless offset/limit pagination).",
         structured_output=False,
     )
     def search_packages(
@@ -93,6 +97,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
         has_srvs: bool | None = None,
         has_actions: bool | None = None,
         has_launch: bool | None = None,
+        has_plugins: bool | None = None,
         exclude_deprecated: bool = False,
         limit: int = 10,
         offset: int = 0,
@@ -111,6 +116,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
                 has_srvs=has_srvs,
                 has_actions=has_actions,
                 has_launch=has_launch,
+                has_plugins=has_plugins,
                 exclude_deprecated=exclude_deprecated,
                 limit=limit,
                 offset=offset,
@@ -120,7 +126,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
             raise _tool_error(exc) from exc
 
     @mcp.tool(
-        description="Get full structured metadata for a ROS package including dependencies, interfaces, repo metadata, docs flags, and deterministic VCS/docs links.",
+        description="Get full structured metadata for a ROS package including dependencies, parsed plugin_classes, interfaces with definition/launch summary flags, repo metadata, structured truncation docs flags, and deterministic VCS/docs links.",
         structured_output=False,
     )
     def get_package(package: str, distro: str | None = None) -> str:
@@ -130,7 +136,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
             raise _tool_error(exc) from exc
 
     @mcp.tool(
-        description="Fetch cached documentation (README, CHANGELOG, CONTRIBUTING) and deterministic source URLs for a ROS package.",
+        description="Fetch cached documentation (README, CHANGELOG, CONTRIBUTING), structured truncation line counts, and deterministic source URLs for a ROS package.",
         structured_output=False,
     )
     def get_package_docs(
@@ -180,20 +186,26 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
             raise _tool_error(exc) from exc
 
     @mcp.tool(
-        description="Search or enumerate ROS message (.msg), service (.srv), action (.action), and launch files across packages in a distribution (supports stateless offset/limit pagination).",
+        description="Search or enumerate ROS message (.msg), service (.srv), action (.action), and launch files (indexing definition contents & launch summaries; supports include_content and stateless offset/limit pagination).",
         structured_output=False,
     )
     def search_interfaces(
         query: str = "",
         distro: str | None = None,
         kind: str | None = None,
+        include_content: bool = False,
         limit: int = 20,
         offset: int = 0,
     ) -> str:
         try:
             return _json_text(
                 state.get_store().search_interfaces(
-                    query, distro, kind=kind, limit=limit, offset=offset
+                    query,
+                    distro,
+                    kind=kind,
+                    include_content=include_content,
+                    limit=limit,
+                    offset=offset,
                 )
             )
         except QueryError as exc:
@@ -247,8 +259,104 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
         except QueryError as exc:
             raise _tool_error(exc) from exc
 
+    @mcp.tool(
+        description="Fetch full cached interface definition (.msg/.srv/.action text) or parsed launch_summary for a specific package interface path.",
+        structured_output=False,
+    )
+    def get_interface_details(
+        package: str,
+        path: str,
+        distro: str | None = None,
+    ) -> str:
+        try:
+            return _json_text(state.get_store().get_interface_details(package, path, distro))
+        except QueryError as exc:
+            raise _tool_error(exc) from exc
+
+    @mcp.tool(
+        description="Search parsed pluginlib plugin classes by text query, base_class_type substring, or package name (supports stateless offset/limit pagination).",
+        structured_output=False,
+    )
+    def search_plugins(
+        query: str = "",
+        base_class_type: str | None = None,
+        package: str | None = None,
+        distro: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> str:
+        try:
+            return _json_text(
+                state.get_store().search_plugins(
+                    query=query,
+                    base_class_type=base_class_type,
+                    package=package,
+                    distro=distro,
+                    limit=limit,
+                    offset=offset,
+                )
+            )
+        except QueryError as exc:
+            raise _tool_error(exc) from exc
+
+    @mcp.tool(
+        description="Search cached rosdep system dependencies by key/description/OS package name with optional os_name, os_version, installer, and used_only filters (supports stateless offset/limit pagination).",
+        structured_output=False,
+    )
+    def search_system_dependencies(
+        query: str = "",
+        os_name: str | None = None,
+        os_version: str | None = None,
+        installer: str | None = None,
+        used_only: bool = False,
+        distro: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> str:
+        try:
+            return _json_text(
+                state.get_store().search_system_dependencies(
+                    query=query,
+                    os_name=os_name,
+                    os_version=os_version,
+                    installer=installer,
+                    used_only=used_only,
+                    distro=distro,
+                    limit=limit,
+                    offset=offset,
+                )
+            )
+        except QueryError as exc:
+            raise _tool_error(exc) from exc
+
+    @mcp.tool(
+        description="Get full rosdep resolution details (OS/version wildcard filtered), raw rules, and paginated ROS package dependants for a system dependency key.",
+        structured_output=False,
+    )
+    def get_system_dependency(
+        key: str,
+        os_name: str | None = None,
+        os_version: str | None = None,
+        distro: str | None = None,
+        dependants_limit: int = 100,
+        dependants_offset: int = 0,
+    ) -> str:
+        try:
+            return _json_text(
+                state.get_store().get_system_dependency(
+                    key,
+                    os_name=os_name,
+                    os_version=os_version,
+                    distro=distro,
+                    dependants_limit=dependants_limit,
+                    dependants_offset=dependants_offset,
+                )
+            )
+        except QueryError as exc:
+            raise _tool_error(exc) from exc
+
     # ------------------------------------------------------------------
-    # 5 MCP Resources (§5)
+    # 7 MCP Resources (§5)
     # ------------------------------------------------------------------
 
     @mcp.resource(
@@ -328,13 +436,38 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
         except QueryError as exc:
             raise ResourceNotFoundError(str(exc)) from exc
 
+    @mcp.resource(
+        "ros://distro/{distro}/package/{pkg}/interface/{kind}/{name}",
+        name="ros_package_interface",
+        description="Cached interface definition text (.msg/.srv/.action) or launch_summary JSON (launch).",
+        mime_type="text/plain",
+    )
+    def resource_package_interface(distro: str, pkg: str, kind: str, name: str) -> str:
+        try:
+            content, _mime = state.get_store().get_interface_resource(distro, pkg, kind, name)
+            return content
+        except QueryError as exc:
+            raise ResourceNotFoundError(str(exc)) from exc
+
+    @mcp.resource(
+        "ros://distro/{distro}/system_dep/{key}",
+        name="ros_system_dep",
+        description="Cached rosdep system dependency resolution and dependants JSON.",
+        mime_type="application/json",
+    )
+    def resource_system_dep(distro: str, key: str) -> str:
+        try:
+            return _json_text(state.get_store().get_system_dependency(key, distro=distro))
+        except QueryError as exc:
+            raise ResourceNotFoundError(str(exc)) from exc
+
     # ------------------------------------------------------------------
-    # 2 MCP Prompts (§6)
+    # 3 MCP Prompts (§6)
     # ------------------------------------------------------------------
 
     @mcp.prompt(
         name="find_existing_ros_packages",
-        description="Structured workflow to discover and evaluate existing ROS packages and interfaces before writing custom code.",
+        description="Structured workflow to discover and evaluate existing ROS packages, interfaces, plugins, and system dependencies before writing custom code.",
     )
     def find_existing_ros_packages(
         task_description: str,
@@ -342,20 +475,22 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
     ) -> list[UserMessage]:
         text = (
             f"Before writing custom ROS code for the task below, systematically search the ROS '{distro}' "
-            f"distribution for existing packages and standard interfaces:\n\n"
+            f"distribution for existing packages, standard interfaces, pluginlib extensions, and system dependencies:\n\n"
             f"Task: {task_description}\n"
             f"Target ROS distribution: {distro}\n\n"
             f"Follow these steps:\n"
             f"1. Call `search_packages(query=..., distro=\"{distro}\", exclude_deprecated=True)` using key domain terms "
             f"to find candidate packages.\n"
-            f"2. Call `search_interfaces(query=..., distro=\"{distro}\")` to discover standard `.msg`, `.srv`, `.action`, "
-            f"and launch files relevant to the task.\n"
-            f"3. For the top 2-4 candidate packages, call `get_package(package=..., distro=\"{distro}\")` and "
+            f"2. Call `search_interfaces(query=..., distro=\"{distro}\")` and `get_interface_details(package=..., path=..., distro=\"{distro}\")` "
+            f"to inspect exact `.msg`, `.srv`, `.action` definitions and launch file summaries relevant to the task.\n"
+            f"3. Call `search_plugins(query=..., distro=\"{distro}\")` to discover existing pluginlib extensions "
+            f"(e.g., Nav2 planners/controllers, ros2_control controllers, composable nodes).\n"
+            f"4. For the top 2-4 candidate packages, call `get_package(package=..., distro=\"{distro}\")` and "
             f"`get_package_docs(package=..., distro=\"{distro}\", include_readme=True)` to verify capabilities, "
             f"licenses, release status, deprecation state, and plugin/launch interfaces.\n"
-            f"4. Call `get_package_dependencies(package=..., distro=\"{distro}\", direction=\"both\", depth=1)` to check "
-            f"ecosystem adoption (`dependants`) and external/system dependencies.\n"
-            f"5. Recommend the best existing packages/interfaces to reuse (citing their docs and source links) "
+            f"5. Call `get_package_dependencies(package=..., distro=\"{distro}\", direction=\"both\", depth=1)` and "
+            f"`search_system_dependencies` / `get_system_dependency` to check ecosystem adoption and OS/Python system package availability.\n"
+            f"6. Recommend the best existing packages, interfaces, and plugins to reuse (citing their docs and source links) "
             f"and clearly note any gaps that genuinely require custom code."
         )
         return [UserMessage(text)]
@@ -372,7 +507,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
             f"Perform a thorough suitability and maintenance health assessment of ROS package '{package}' "
             f"in distribution '{distro}':\n\n"
             f"1. Call `get_package(package=\"{package}\", distro=\"{distro}\")` to inspect version, build_type, "
-            f"licenses, maintainers, release status, deprecation flags, plugins, and interfaces.\n"
+            f"licenses, maintainers, release status, deprecation flags, plugin_classes, and interfaces.\n"
             f"2. Call `compare_package_distros(package=\"{package}\")` to check cross-distro availability, "
             f"version progression, and whether the package is newly added or deprecated across ROS distros.\n"
             f"3. Call `get_repo(repo=<package.repo>, distro=\"{distro}\")` to inspect repository maintenance status, "
@@ -383,6 +518,36 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
             f"to review usage documentation and recent changelog activity.\n"
             f"6. Summarize suitability across release readiness, deprecation risk, license compatibility, "
             f"maintainer health, adoption/stars, commit recency, and recommended adoption decision."
+        )
+        return [UserMessage(text)]
+
+    @mcp.prompt(
+        name="compose_ros_application",
+        description="Plan and compose an end-to-end ROS application by discovering packages, exact interface contracts, launch summaries, plugins, and OS/Python dependencies.",
+    )
+    def compose_ros_application(
+        goal: str,
+        distro: str = "rolling",
+    ) -> list[UserMessage]:
+        text = (
+            f"Plan and compose a ROS application for the following goal in ROS '{distro}' using cached Format 3 metadata:\n\n"
+            f"Goal: {goal}\n"
+            f"Target ROS distribution: {distro}\n\n"
+            f"Follow these steps:\n"
+            f"1. Call `search_packages(query=..., distro=\"{distro}\", exclude_deprecated=True)` to identify the core ROS packages "
+            f"and stacks needed for each subsystem.\n"
+            f"2. Call `search_interfaces(query=..., distro=\"{distro}\")` and `get_interface_details(package=..., path=..., distro=\"{distro}\")` "
+            f"to verify the exact `.msg`, `.srv`, and `.action` field schemas for all inter-node contracts.\n"
+            f"3. Inspect existing launch files via `get_package(package=..., distro=\"{distro}\")` and "
+            f"`get_interface_details(package=..., path=\"launch/...\", distro=\"{distro}\")` to review `launch_summary` "
+            f"arguments (`args`), launched `nodes`, and `includes` so you can compose existing launch files with valid parameters.\n"
+            f"4. Call `search_plugins(query=..., base_class_type=..., distro=\"{distro}\")` to select compatible pluginlib "
+            f"implementations (e.g., planners, controllers, perception components).\n"
+            f"5. Call `get_package_dependencies(package=..., distro=\"{distro}\", direction=\"forward\", depth=2)` and "
+            f"`search_system_dependencies` / `get_system_dependency(key=..., os_name=\"ubuntu\", distro=\"{distro}\")` "
+            f"to confirm all apt/pip system dependencies resolve cleanly for the target platform.\n"
+            f"6. Produce a concrete architecture plan specifying packages, exact topic/service/action types, launch composition "
+            f"and arguments, plugin configurations, and system dependency installation requirements."
         )
         return [UserMessage(text)]
 

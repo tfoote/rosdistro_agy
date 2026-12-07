@@ -1,4 +1,4 @@
-"""SQLite + FTS5 index compiler and thread-safe read-only query store."""
+"""SQLite + FTS5 index compiler and thread-safe read-only query store (Format 3 / 13-tool contract)."""
 
 from __future__ import annotations
 
@@ -12,19 +12,28 @@ import threading
 from typing import Any, Sequence
 
 from rosdistro_mcp.config import resolve_default_distro
-from rosdistro_mcp.ingestion import DEP_ROLES, DistroData
+from rosdistro_mcp.ingestion import (
+    DEP_ROLES,
+    DistroData,
+    filter_rosdep_resolved,
+    matches_rosdep_os_filter,
+)
 from rosdistro_mcp.scoring import (
     InterfaceScoreFeatures,
     PackageScoreFeatures,
+    PluginScoreFeatures,
     RepoScoreFeatures,
     RosQualityScorer,
+    RosdepScoreFeatures,
     SearchScorer,
     parse_iso_timestamp,
 )
 from rosdistro_mcp.tokenizer import build_fts_queries, tokenize_for_index
 
-INDEX_SCHEMA_VERSION = "1"
+INDEX_SCHEMA_VERSION = "2"
 README_INDEX_MAX_CHARS = 8000
+IFACE_PKG_INDEX_MAX_CHARS = 16000
+IFACE_DEF_INDEX_MAX_CHARS = 8000
 
 VALID_DIRECTIONS = frozenset({"forward", "reverse", "both"})
 VALID_INTERFACE_KINDS = frozenset({"msg", "srv", "action", "launch"})
@@ -44,6 +53,36 @@ class InvalidArgumentError(QueryError):
     code = "INVALID_ARGUMENT"
 
 
+def _launch_summary_to_search_text(summary: dict[str, Any] | None) -> str:
+    if not isinstance(summary, dict):
+        return ""
+    parts: list[str] = []
+    desc = summary.get("description")
+    if isinstance(desc, str) and desc:
+        parts.append(desc)
+    for arg in summary.get("args") or []:
+        if not isinstance(arg, dict):
+            continue
+        for k in ("name", "default", "description"):
+            v = arg.get(k)
+            if isinstance(v, str) and v:
+                parts.append(v)
+        for ch in arg.get("choices") or []:
+            if isinstance(ch, str) and ch:
+                parts.append(ch)
+    for node in summary.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        for k in ("package", "executable", "plugin", "name"):
+            v = node.get(k)
+            if isinstance(v, str) and v:
+                parts.append(v)
+    for inc in summary.get("includes") or []:
+        if isinstance(inc, str) and inc:
+            parts.append(inc)
+    return " ".join(parts)
+
+
 _DDL = """
 CREATE TABLE meta (
     key TEXT PRIMARY KEY,
@@ -58,6 +97,11 @@ CREATE TABLE distros (
     package_count INTEGER NOT NULL,
     repo_count INTEGER NOT NULL,
     failed_repo_count INTEGER NOT NULL,
+    has_rosdep INTEGER NOT NULL,
+    rosdep_key_count INTEGER NOT NULL,
+    plugin_count INTEGER NOT NULL,
+    interface_definition_count INTEGER NOT NULL,
+    launch_summary_count INTEGER NOT NULL,
     release_platforms_json TEXT NOT NULL,
     config_summary_json TEXT NOT NULL,
     last_updated TEXT NOT NULL
@@ -118,6 +162,8 @@ CREATE TABLE packages (
     release_version TEXT,
     core_tier TEXT,
     plugins_json TEXT NOT NULL,
+    plugin_classes_json TEXT NOT NULL,
+    plugin_count INTEGER NOT NULL,
     deps_ros_json TEXT NOT NULL,
     deps_system_json TEXT NOT NULL,
     deps_by_tag_json TEXT NOT NULL,
@@ -131,15 +177,21 @@ CREATE TABLE packages (
     has_readme INTEGER NOT NULL,
     readme_source TEXT,
     readme_truncated INTEGER NOT NULL,
+    readme_kept_lines INTEGER,
+    readme_total_lines INTEGER,
     readme_browse_uri TEXT,
     readme_raw_uri TEXT,
     has_changelog INTEGER NOT NULL,
     changelog_source TEXT,
     changelog_truncated INTEGER NOT NULL,
+    changelog_kept_lines INTEGER,
+    changelog_total_lines INTEGER,
     changelog_browse_uri TEXT,
     changelog_raw_uri TEXT,
     has_contributing INTEGER NOT NULL,
     contributing_truncated INTEGER NOT NULL,
+    contributing_kept_lines INTEGER,
+    contributing_total_lines INTEGER,
     contributing_browse_uri TEXT,
     contributing_raw_uri TEXT,
     docs_uri TEXT NOT NULL,
@@ -186,10 +238,68 @@ CREATE TABLE interfaces (
     name TEXT NOT NULL,
     path TEXT NOT NULL,
     browse_uri TEXT NOT NULL,
-    raw_uri TEXT
+    raw_uri TEXT,
+    has_definition INTEGER NOT NULL,
+    has_summary INTEGER NOT NULL,
+    launch_format TEXT,
+    arg_count INTEGER NOT NULL,
+    node_count INTEGER NOT NULL,
+    include_count INTEGER NOT NULL,
+    UNIQUE(distro, package, path)
 );
 CREATE INDEX idx_interfaces_distro_kind ON interfaces(distro, kind);
 CREATE INDEX idx_interfaces_pkg_id ON interfaces(pkg_id);
+CREATE INDEX idx_interfaces_resource_lookup ON interfaces(distro, package, kind, name);
+
+CREATE TABLE interface_contents (
+    iface_id INTEGER PRIMARY KEY,
+    definition TEXT,
+    launch_summary_json TEXT
+);
+
+CREATE TABLE plugin_classes (
+    id INTEGER PRIMARY KEY,
+    distro TEXT NOT NULL,
+    pkg_id INTEGER NOT NULL,
+    package TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    xml_path TEXT NOT NULL,
+    library_path TEXT,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    base_class_type TEXT NOT NULL,
+    description TEXT NOT NULL,
+    browse_uri TEXT NOT NULL,
+    raw_uri TEXT
+);
+CREATE INDEX idx_plugin_classes_distro_pkg ON plugin_classes(distro, package);
+CREATE INDEX idx_plugin_classes_distro_base ON plugin_classes(distro, base_class_type COLLATE NOCASE);
+
+CREATE TABLE rosdeps (
+    id INTEGER PRIMARY KEY,
+    distro TEXT NOT NULL,
+    key TEXT NOT NULL,
+    description TEXT,
+    platforms_json TEXT NOT NULL,
+    installers_json TEXT NOT NULL,
+    dependants_json TEXT NOT NULL,
+    dependants_count INTEGER NOT NULL,
+    resolved_json TEXT NOT NULL,
+    UNIQUE(distro, key)
+);
+CREATE INDEX idx_rosdeps_distro_key ON rosdeps(distro, key);
+CREATE INDEX idx_rosdeps_distro_depcount ON rosdeps(distro, dependants_count);
+
+CREATE TABLE rosdep_raw (
+    rosdep_id INTEGER PRIMARY KEY,
+    raw_json TEXT
+);
+
+CREATE TABLE rosdep_installers (
+    rosdep_id INTEGER NOT NULL,
+    installer_lower TEXT NOT NULL
+);
+CREATE INDEX idx_rosdep_installers_lookup ON rosdep_installers(installer_lower, rosdep_id);
 
 CREATE VIRTUAL TABLE packages_fts USING fts5(
     distro UNINDEXED,
@@ -219,6 +329,27 @@ CREATE VIRTUAL TABLE interfaces_fts USING fts5(
     name_tokens,
     path_tokens,
     package_tokens,
+    content_tokens,
+    tokenize='porter unicode61'
+);
+
+CREATE VIRTUAL TABLE plugins_fts USING fts5(
+    distro UNINDEXED,
+    name_tokens,
+    type_tokens,
+    base_class_tokens,
+    description_tokens,
+    package_tokens,
+    path_tokens,
+    tokenize='porter unicode61'
+);
+
+CREATE VIRTUAL TABLE rosdeps_fts USING fts5(
+    distro UNINDEXED,
+    key_tokens,
+    description_tokens,
+    packages_tokens,
+    dependants_tokens,
     tokenize='porter unicode61'
 );
 """
@@ -259,7 +390,6 @@ def compile_sqlite_index(
         distro_names = [d.name for d in ordered_distros]
         default_distro = resolve_default_distro(distro_names) or ""
 
-        # Compute deterministic reference_time for recency scoring
         commit_times: list[str] = []
         for d in ordered_distros:
             for r in d.repos.values():
@@ -288,11 +418,22 @@ def compile_sqlite_index(
         pkg_fts_rows: list[tuple[Any, ...]] = []
 
         iface_rows: list[tuple[Any, ...]] = []
+        iface_content_rows: list[tuple[Any, ...]] = []
         iface_fts_rows: list[tuple[Any, ...]] = []
+
+        plugin_rows: list[tuple[Any, ...]] = []
+        plugin_fts_rows: list[tuple[Any, ...]] = []
+
+        rosdep_rows: list[tuple[Any, ...]] = []
+        rosdep_raw_rows: list[tuple[Any, ...]] = []
+        rosdep_inst_rows: list[tuple[int, str]] = []
+        rosdep_fts_rows: list[tuple[Any, ...]] = []
 
         repo_id = 0
         pkg_id = 0
         iface_id = 0
+        plugin_id = 0
+        rosdep_id = 0
 
         for d in ordered_distros:
             distro_rows.append(
@@ -304,6 +445,11 @@ def compile_sqlite_index(
                     len(d.packages),
                     len(d.repos),
                     d.failed_repo_count,
+                    1 if d.has_rosdep else 0,
+                    len(d.rosdeps),
+                    d.plugin_count,
+                    d.interface_definition_count,
+                    d.launch_summary_count,
                     json.dumps(d.release_platforms, separators=(",", ":")),
                     json.dumps(d.config_summary, separators=(",", ":")),
                     d.last_updated,
@@ -355,21 +501,68 @@ def compile_sqlite_index(
             for p in sorted(d.packages.values(), key=lambda x: x.name):
                 pkg_id += 1
                 ifaces_serialized = {
-                    k: [
+                    "msg_files": [
                         {
                             "path": i.path,
                             "name": i.name,
                             "browse_uri": i.browse_uri,
                             "raw_uri": i.raw_uri,
+                            "has_definition": i.has_definition,
                         }
-                        for i in v
-                    ]
-                    for k, v in p.interfaces.items()
+                        for i in p.interfaces["msg_files"]
+                    ],
+                    "srv_files": [
+                        {
+                            "path": i.path,
+                            "name": i.name,
+                            "browse_uri": i.browse_uri,
+                            "raw_uri": i.raw_uri,
+                            "has_definition": i.has_definition,
+                        }
+                        for i in p.interfaces["srv_files"]
+                    ],
+                    "action_files": [
+                        {
+                            "path": i.path,
+                            "name": i.name,
+                            "browse_uri": i.browse_uri,
+                            "raw_uri": i.raw_uri,
+                            "has_definition": i.has_definition,
+                        }
+                        for i in p.interfaces["action_files"]
+                    ],
+                    "launch_files": [
+                        {
+                            "path": i.path,
+                            "name": i.name,
+                            "browse_uri": i.browse_uri,
+                            "raw_uri": i.raw_uri,
+                            "has_summary": i.has_summary,
+                            "format": i.launch_format,
+                            "arg_count": i.arg_count,
+                            "node_count": i.node_count,
+                            "include_count": i.include_count,
+                        }
+                        for i in p.interfaces["launch_files"]
+                    ],
                 }
+                plugin_classes_serialized = [
+                    {
+                        "xml_path": pc.xml_path,
+                        "library_path": pc.library_path,
+                        "name": pc.name,
+                        "type": pc.plugin_type,
+                        "base_class_type": pc.base_class_type,
+                        "description": pc.description,
+                    }
+                    for pc in p.plugin_classes
+                ]
+
                 msg_count = len(p.interfaces["msg_files"])
                 srv_count = len(p.interfaces["srv_files"])
                 action_count = len(p.interfaces["action_files"])
                 launch_count = len(p.interfaces["launch_files"])
+                pkg_plugin_count = len(p.plugin_classes)
 
                 pkg_rows.append(
                     (
@@ -391,6 +584,8 @@ def compile_sqlite_index(
                         p.release_version,
                         p.core_tier,
                         json.dumps(p.plugins, separators=(",", ":")),
+                        json.dumps(plugin_classes_serialized, separators=(",", ":")),
+                        pkg_plugin_count,
                         json.dumps(p.deps_ros, separators=(",", ":")),
                         json.dumps(p.deps_system, separators=(",", ":")),
                         json.dumps(p.deps_by_tag, separators=(",", ":")),
@@ -404,15 +599,21 @@ def compile_sqlite_index(
                         1 if p.readme else 0,
                         p.readme_source,
                         1 if p.readme_truncated else 0,
+                        p.readme_kept_lines,
+                        p.readme_total_lines,
                         p.readme_browse_uri,
                         p.readme_raw_uri,
                         1 if p.changelog else 0,
                         p.changelog_source,
                         1 if p.changelog_truncated else 0,
+                        p.changelog_kept_lines,
+                        p.changelog_total_lines,
                         p.changelog_browse_uri,
                         p.changelog_raw_uri,
                         1 if p.contributing else 0,
                         1 if p.contributing_truncated else 0,
+                        p.contributing_kept_lines,
+                        p.contributing_total_lines,
                         p.contributing_browse_uri,
                         p.contributing_raw_uri,
                         p.docs_uri,
@@ -436,11 +637,21 @@ def compile_sqlite_index(
                 for tag in p.repo_tags:
                     pkg_tag_rows.append((pkg_id, tag.lower()))
 
-                all_iface_names: list[str] = []
+                pkg_iface_text_parts: list[str] = []
                 for field_key in ("msg_files", "srv_files", "action_files", "launch_files"):
                     for iface in p.interfaces[field_key]:
                         iface_id += 1
-                        all_iface_names.append(iface.name)
+                        pkg_iface_text_parts.append(iface.name)
+
+                        content_text = ""
+                        if iface.definition is not None:
+                            content_text = iface.definition
+                            pkg_iface_text_parts.append(iface.definition[:2000])
+                        elif iface.launch_summary is not None:
+                            content_text = _launch_summary_to_search_text(iface.launch_summary)
+                            if content_text:
+                                pkg_iface_text_parts.append(content_text[:2000])
+
                         iface_rows.append(
                             (
                                 iface_id,
@@ -453,8 +664,24 @@ def compile_sqlite_index(
                                 iface.path,
                                 iface.browse_uri,
                                 iface.raw_uri,
+                                1 if iface.has_definition else 0,
+                                1 if iface.has_summary else 0,
+                                iface.launch_format,
+                                iface.arg_count,
+                                iface.node_count,
+                                iface.include_count,
                             )
                         )
+                        if iface.has_definition or iface.has_summary:
+                            iface_content_rows.append(
+                                (
+                                    iface_id,
+                                    iface.definition,
+                                    json.dumps(iface.launch_summary, separators=(",", ":"))
+                                    if iface.launch_summary is not None
+                                    else None,
+                                )
+                            )
                         iface_fts_rows.append(
                             (
                                 iface_id,
@@ -463,15 +690,51 @@ def compile_sqlite_index(
                                 tokenize_for_index(iface.name),
                                 tokenize_for_index(iface.path),
                                 tokenize_for_index(p.name),
+                                tokenize_for_index(content_text, max_chars=IFACE_DEF_INDEX_MAX_CHARS),
                             )
                         )
+
+                plugin_text_parts = [
+                    f"{pl.get('tag', '')} {pl.get('plugin', '')}" for pl in p.plugins
+                ]
+                for pc in p.plugin_classes:
+                    plugin_id += 1
+                    plugin_rows.append(
+                        (
+                            plugin_id,
+                            d.name,
+                            pkg_id,
+                            p.name,
+                            p.repo,
+                            pc.xml_path,
+                            pc.library_path,
+                            pc.name,
+                            pc.plugin_type,
+                            pc.base_class_type,
+                            pc.description,
+                            pc.browse_uri,
+                            pc.raw_uri,
+                        )
+                    )
+                    plugin_fts_rows.append(
+                        (
+                            plugin_id,
+                            d.name,
+                            tokenize_for_index(pc.name),
+                            tokenize_for_index(pc.plugin_type),
+                            tokenize_for_index(pc.base_class_type),
+                            tokenize_for_index(pc.description),
+                            tokenize_for_index(p.name),
+                            tokenize_for_index(f"{pc.xml_path} {pc.library_path or ''}"),
+                        )
+                    )
+                    plugin_text_parts.append(
+                        f"{pc.name} {pc.plugin_type} {pc.base_class_type} {pc.description}"
+                    )
 
                 people_text = " ".join(
                     [m["name"] for m in p.maintainers if m.get("name")]
                     + [a["name"] for a in p.authors if a.get("name")]
-                )
-                plugins_text = " ".join(
-                    f"{pl.get('tag', '')} {pl.get('plugin', '')}" for pl in p.plugins
                 )
                 desc_combined = p.description
                 if p.repo_description:
@@ -484,16 +747,46 @@ def compile_sqlite_index(
                         tokenize_for_index(p.name),
                         tokenize_for_index(p.repo),
                         tokenize_for_index(" ".join(p.repo_tags)),
-                        tokenize_for_index(" ".join(all_iface_names)),
+                        tokenize_for_index(" ".join(pkg_iface_text_parts), max_chars=IFACE_PKG_INDEX_MAX_CHARS),
                         tokenize_for_index(desc_combined),
                         tokenize_for_index(p.readme, max_chars=README_INDEX_MAX_CHARS),
                         tokenize_for_index(people_text),
-                        tokenize_for_index(plugins_text),
+                        tokenize_for_index(" ".join(plugin_text_parts)),
+                    )
+                )
+
+            for rd in sorted(d.rosdeps.values(), key=lambda x: x.key):
+                rosdep_id += 1
+                rosdep_rows.append(
+                    (
+                        rosdep_id,
+                        d.name,
+                        rd.key,
+                        rd.description,
+                        json.dumps(rd.platforms, separators=(",", ":")),
+                        json.dumps(rd.installers, separators=(",", ":")),
+                        json.dumps(rd.dependants, separators=(",", ":")),
+                        rd.dependants_count,
+                        json.dumps(rd.resolved, separators=(",", ":")),
+                    )
+                )
+                if rd.raw is not None:
+                    rosdep_raw_rows.append((rosdep_id, json.dumps(rd.raw, separators=(",", ":"))))
+                for inst in rd.installers:
+                    rosdep_inst_rows.append((rosdep_id, inst.lower()))
+                rosdep_fts_rows.append(
+                    (
+                        rosdep_id,
+                        d.name,
+                        tokenize_for_index(rd.key),
+                        tokenize_for_index(rd.description),
+                        tokenize_for_index(" ".join(rd.resolved_package_names)),
+                        tokenize_for_index(" ".join(rd.dependants[:25])),
                     )
                 )
 
         conn.executemany(
-            "INSERT INTO distros VALUES (?,?,?,?,?,?,?,?,?,?)", distro_rows
+            "INSERT INTO distros VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", distro_rows
         )
         conn.executemany(
             "INSERT INTO repos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -505,7 +798,7 @@ def compile_sqlite_index(
             repo_fts_rows,
         )
         conn.executemany(
-            "INSERT INTO packages VALUES (" + ",".join(["?"] * 54) + ")",
+            "INSERT INTO packages VALUES (" + ",".join(["?"] * 62) + ")",
             pkg_rows,
         )
         conn.executemany("INSERT INTO package_docs VALUES (?,?,?,?)", pkg_doc_rows)
@@ -515,12 +808,31 @@ def compile_sqlite_index(
             pkg_fts_rows,
         )
         conn.executemany(
-            "INSERT INTO interfaces VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO interfaces VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             iface_rows,
         )
+        conn.executemany("INSERT INTO interface_contents VALUES (?,?,?)", iface_content_rows)
         conn.executemany(
-            "INSERT INTO interfaces_fts(rowid, distro, kind, name_tokens, path_tokens, package_tokens) VALUES (?,?,?,?,?,?)",
+            "INSERT INTO interfaces_fts(rowid, distro, kind, name_tokens, path_tokens, package_tokens, content_tokens) VALUES (?,?,?,?,?,?,?)",
             iface_fts_rows,
+        )
+        conn.executemany(
+            "INSERT INTO plugin_classes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            plugin_rows,
+        )
+        conn.executemany(
+            "INSERT INTO plugins_fts(rowid, distro, name_tokens, type_tokens, base_class_tokens, description_tokens, package_tokens, path_tokens) VALUES (?,?,?,?,?,?,?,?)",
+            plugin_fts_rows,
+        )
+        conn.executemany(
+            "INSERT INTO rosdeps VALUES (?,?,?,?,?,?,?,?,?)",
+            rosdep_rows,
+        )
+        conn.executemany("INSERT INTO rosdep_raw VALUES (?,?)", rosdep_raw_rows)
+        conn.executemany("INSERT INTO rosdep_installers VALUES (?,?)", rosdep_inst_rows)
+        conn.executemany(
+            "INSERT INTO rosdeps_fts(rowid, distro, key_tokens, description_tokens, packages_tokens, dependants_tokens) VALUES (?,?,?,?,?,?)",
+            rosdep_fts_rows,
         )
 
         conn.commit()
@@ -560,7 +872,6 @@ class SQLiteQueryStore:
         self._conns_lock = threading.Lock()
         self._closed = False
 
-        # Validate DB integrity and read cached snapshot metadata once
         conn = self._get_conn()
         meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
         if meta.get("schema_version") != INDEX_SCHEMA_VERSION:
@@ -573,10 +884,12 @@ class SQLiteQueryStore:
             or parse_iso_timestamp(self.built_at)
             or datetime.now(timezone.utc)
         )
-        self.distros: list[str] = [
-            row[0] for row in conn.execute("SELECT name FROM distros ORDER BY name").fetchall()
-        ]
+        distro_meta_rows = conn.execute("SELECT name, has_rosdep FROM distros ORDER BY name").fetchall()
+        self.distros: list[str] = [row["name"] for row in distro_meta_rows]
         self._distro_set: frozenset[str] = frozenset(self.distros)
+        self._distro_has_rosdep: dict[str, bool] = {
+            row["name"]: bool(row["has_rosdep"]) for row in distro_meta_rows
+        }
         self.default_distro: str | None = (
             meta.get("default_distro") or resolve_default_distro(self.distros)
         )
@@ -624,15 +937,39 @@ class SQLiteQueryStore:
             )
         return distro
 
+    @staticmethod
+    def _validate_pagination(
+        limit: int,
+        offset: int,
+        *,
+        max_limit: int,
+        limit_name: str = "limit",
+        offset_name: str = "offset",
+    ) -> None:
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0 or limit > max_limit:
+            raise InvalidArgumentError(
+                f"{limit_name} must be an integer between 1 and {max_limit}, got {limit!r}"
+            )
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise InvalidArgumentError(
+                f"{offset_name} must be an integer >= 0, got {offset!r}"
+            )
+
+    @staticmethod
+    def _paginate_slice(items: list[Any], offset: int, limit: int) -> tuple[list[Any], bool, int | None]:
+        total = len(items)
+        page = items[offset : offset + limit]
+        has_more = (offset + len(page)) < total
+        next_offset = (offset + len(page)) if has_more else None
+        return page, has_more, next_offset
+
     # ------------------------------------------------------------------
     # Tool 1: list_distros
     # ------------------------------------------------------------------
 
     def list_distros(self) -> dict[str, Any]:
         conn = self._get_conn()
-        rows = conn.execute(
-            "SELECT * FROM distros ORDER BY name"
-        ).fetchall()
+        rows = conn.execute("SELECT * FROM distros ORDER BY name").fetchall()
         out = []
         for r in rows:
             out.append(
@@ -644,6 +981,11 @@ class SQLiteQueryStore:
                     "package_count": r["package_count"],
                     "repo_count": r["repo_count"],
                     "failed_repo_count": r["failed_repo_count"],
+                    "has_rosdep": bool(r["has_rosdep"]),
+                    "rosdep_key_count": r["rosdep_key_count"],
+                    "plugin_count": r["plugin_count"],
+                    "interface_definition_count": r["interface_definition_count"],
+                    "launch_summary_count": r["launch_summary_count"],
                     "release_platforms": json.loads(r["release_platforms_json"]),
                     "config_summary": json.loads(r["config_summary_json"]),
                     "last_updated": r["last_updated"],
@@ -653,25 +995,6 @@ class SQLiteQueryStore:
             "default_distro": self.default_distro,
             "distros": out,
         }
-
-    @staticmethod
-    def _validate_pagination(limit: int, offset: int, *, max_limit: int) -> None:
-        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0 or limit > max_limit:
-            raise InvalidArgumentError(
-                f"limit must be an integer between 1 and {max_limit}, got {limit!r}"
-            )
-        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-            raise InvalidArgumentError(
-                f"offset must be an integer >= 0, got {offset!r}"
-            )
-
-    @staticmethod
-    def _paginate_slice(items: list[Any], offset: int, limit: int) -> tuple[list[Any], bool, int | None]:
-        total = len(items)
-        page = items[offset : offset + limit]
-        has_more = (offset + len(page)) < total
-        next_offset = (offset + len(page)) if has_more else None
-        return page, has_more, next_offset
 
     # ------------------------------------------------------------------
     # Tool 2: search_packages
@@ -692,6 +1015,7 @@ class SQLiteQueryStore:
         has_srvs: bool | None = None,
         has_actions: bool | None = None,
         has_launch: bool | None = None,
+        has_plugins: bool | None = None,
         exclude_deprecated: bool = False,
         limit: int = 10,
         offset: int = 0,
@@ -729,6 +1053,10 @@ class SQLiteQueryStore:
             where_clauses.append("p.launch_count > 0")
         elif has_launch is False:
             where_clauses.append("p.launch_count = 0")
+        if has_plugins is True:
+            where_clauses.append("p.plugin_count > 0")
+        elif has_plugins is False:
+            where_clauses.append("p.plugin_count = 0")
         if tag is not None and tag.strip():
             where_clauses.append(
                 "EXISTS (SELECT 1 FROM package_tags pt WHERE pt.pkg_id = p.id AND pt.tag_lower = LOWER(?))"
@@ -739,7 +1067,7 @@ class SQLiteQueryStore:
             "p.name, p.version, p.repo, p.description, p.build_type, p.licenses_json, "
             "p.maintainers_json, p.released, p.is_deprecated, p.core_tier, p.repo_stars, "
             "p.repo_tags_json, p.dependants_count, p.repo_last_commit_time, "
-            "p.msg_count, p.srv_count, p.action_count, p.launch_count"
+            "p.msg_count, p.srv_count, p.action_count, p.launch_count, p.plugin_count"
         )
 
         and_q, or_q = build_fts_queries(query)
@@ -747,7 +1075,7 @@ class SQLiteQueryStore:
         def _fetch_fts(fts_expr: str) -> list[sqlite3.Row]:
             sql = (
                 f"SELECT {select_cols}, "
-                "bm25(packages_fts, 0.0, 10.0, 4.0, 6.0, 5.0, 5.0, 2.0, 1.5, 1.5) AS raw_bm25 "
+                "bm25(packages_fts, 0.0, 10.0, 4.0, 6.0, 5.0, 5.0, 2.0, 1.5, 3.0) AS raw_bm25 "
                 "FROM packages_fts "
                 "JOIN packages p ON p.id = packages_fts.rowid "
                 f"WHERE packages_fts MATCH ? AND {' AND '.join(where_clauses)}"
@@ -820,6 +1148,7 @@ class SQLiteQueryStore:
                     "srv_count": r["srv_count"],
                     "action_count": r["action_count"],
                     "launch_count": r["launch_count"],
+                    "plugin_count": r["plugin_count"],
                     "score": score,
                 }
             )
@@ -866,6 +1195,7 @@ class SQLiteQueryStore:
             "release_version": r["release_version"],
             "core_tier": r["core_tier"],
             "plugins": json.loads(r["plugins_json"]),
+            "plugin_classes": json.loads(r["plugin_classes_json"]),
             "dependencies": {
                 "ros": json.loads(r["deps_ros_json"]),
                 "system": json.loads(r["deps_system_json"]),
@@ -887,10 +1217,17 @@ class SQLiteQueryStore:
             "docs": {
                 "has_readme": bool(r["has_readme"]),
                 "readme_truncated": bool(r["readme_truncated"]),
+                "readme_kept_lines": r["readme_kept_lines"],
+                "readme_total_lines": r["readme_total_lines"],
                 "readme_source": r["readme_source"],
                 "has_changelog": bool(r["has_changelog"]),
                 "changelog_truncated": bool(r["changelog_truncated"]),
+                "changelog_kept_lines": r["changelog_kept_lines"],
+                "changelog_total_lines": r["changelog_total_lines"],
                 "has_contributing": bool(r["has_contributing"]),
+                "contributing_truncated": bool(r["contributing_truncated"]),
+                "contributing_kept_lines": r["contributing_kept_lines"],
+                "contributing_total_lines": r["contributing_total_lines"],
             },
             "links": {
                 "docs_uri": r["docs_uri"],
@@ -916,9 +1253,9 @@ class SQLiteQueryStore:
         conn = self._get_conn()
         r = conn.execute(
             "SELECT p.id, p.repo, "
-            "p.has_readme, p.readme_source, p.readme_truncated, p.readme_browse_uri, p.readme_raw_uri, "
-            "p.has_changelog, p.changelog_source, p.changelog_truncated, p.changelog_browse_uri, p.changelog_raw_uri, "
-            "p.has_contributing, p.contributing_truncated, p.contributing_browse_uri, p.contributing_raw_uri, "
+            "p.has_readme, p.readme_source, p.readme_truncated, p.readme_kept_lines, p.readme_total_lines, p.readme_browse_uri, p.readme_raw_uri, "
+            "p.has_changelog, p.changelog_source, p.changelog_truncated, p.changelog_kept_lines, p.changelog_total_lines, p.changelog_browse_uri, p.changelog_raw_uri, "
+            "p.has_contributing, p.contributing_truncated, p.contributing_kept_lines, p.contributing_total_lines, p.contributing_browse_uri, p.contributing_raw_uri, "
             "d.readme, d.changelog, d.contributing "
             "FROM packages p LEFT JOIN package_docs d ON d.pkg_id = p.id "
             "WHERE p.distro = ? AND p.name = ?",
@@ -932,6 +1269,8 @@ class SQLiteQueryStore:
             present: bool,
             source: str | None,
             truncated: bool,
+            kept_lines: int | None,
+            total_lines: int | None,
             content: str | None,
             browse_uri: str | None,
             raw_uri: str | None,
@@ -943,6 +1282,8 @@ class SQLiteQueryStore:
                     "present": False,
                     "source": None,
                     "truncated": False,
+                    "kept_lines": None,
+                    "total_lines": None,
                     "content": None,
                     "browse_uri": None,
                     "raw_uri": None,
@@ -951,6 +1292,8 @@ class SQLiteQueryStore:
                 "present": True,
                 "source": source,
                 "truncated": truncated,
+                "kept_lines": kept_lines if truncated else None,
+                "total_lines": total_lines if truncated else None,
                 "content": content,
                 "browse_uri": browse_uri,
                 "raw_uri": raw_uri,
@@ -965,6 +1308,8 @@ class SQLiteQueryStore:
                 bool(r["has_readme"]),
                 r["readme_source"],
                 bool(r["readme_truncated"]),
+                r["readme_kept_lines"],
+                r["readme_total_lines"],
                 r["readme"],
                 r["readme_browse_uri"],
                 r["readme_raw_uri"],
@@ -974,6 +1319,8 @@ class SQLiteQueryStore:
                 bool(r["has_changelog"]),
                 r["changelog_source"],
                 bool(r["changelog_truncated"]),
+                r["changelog_kept_lines"],
+                r["changelog_total_lines"],
                 r["changelog"],
                 r["changelog_browse_uri"],
                 r["changelog_raw_uri"],
@@ -983,6 +1330,8 @@ class SQLiteQueryStore:
                 bool(r["has_contributing"]),
                 "repo_root" if r["has_contributing"] else None,
                 bool(r["contributing_truncated"]),
+                r["contributing_kept_lines"],
+                r["contributing_total_lines"],
                 r["contributing"],
                 r["contributing_browse_uri"],
                 r["contributing_raw_uri"],
@@ -1045,8 +1394,7 @@ class SQLiteQueryStore:
             seen: set[str] = {package}
 
             cache: dict[str, sqlite3.Row] = {package: start_row}
-            frontier: list[tuple[str, int]] = [(package, 0)]
-            q: deque[tuple[str, int]] = deque(frontier)
+            q: deque[tuple[str, int]] = deque([(package, 0)])
 
             while q:
                 cur, d = q.popleft()
@@ -1157,6 +1505,7 @@ class SQLiteQueryStore:
         distro: str | None = None,
         *,
         kind: str | None = None,
+        include_content: bool = False,
         limit: int = 20,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -1175,7 +1524,8 @@ class SQLiteQueryStore:
             params.append(kind)
 
         select_cols = (
-            "i.package, i.repo, i.kind, i.name, i.path, i.browse_uri, i.raw_uri, "
+            "i.id, i.package, i.repo, i.kind, i.name, i.path, i.browse_uri, i.raw_uri, "
+            "i.has_definition, i.has_summary, "
             "p.released, p.is_deprecated, p.dependants_count, p.repo_stars"
         )
 
@@ -1183,7 +1533,7 @@ class SQLiteQueryStore:
 
         def _fetch_fts(fts_expr: str) -> list[sqlite3.Row]:
             sql = (
-                f"SELECT {select_cols}, bm25(interfaces_fts, 0.0, 0.0, 10.0, 4.0, 3.0) AS raw_bm25 "
+                f"SELECT {select_cols}, bm25(interfaces_fts, 0.0, 0.0, 10.0, 4.0, 3.0, 4.0) AS raw_bm25 "
                 "FROM interfaces_fts "
                 "JOIN interfaces i ON i.id = interfaces_fts.rowid "
                 "JOIN packages p ON p.id = i.pkg_id "
@@ -1221,19 +1571,40 @@ class SQLiteQueryStore:
         # Deterministic ordering across pages: (score DESC, package ASC, kind ASC, path ASC)
         scored.sort(key=lambda x: (-x[0], x[1], x[2], x[3]))
         page_rows, has_more, next_offset = self._paginate_slice(scored, offset, limit)
-        results = [
-            {
-                "package": r["package"],
-                "repo": r["repo"],
-                "kind": r["kind"],
-                "name": r["name"],
-                "path": r["path"],
-                "browse_uri": r["browse_uri"],
-                "raw_uri": r["raw_uri"],
-                "score": score,
-            }
-            for score, _pkg, _kind, _path, r in page_rows
-        ]
+
+        contents_by_id: dict[int, tuple[str | None, Any]] = {}
+        if include_content and page_rows:
+            ids = [x[4]["id"] for x in page_rows]
+            placeholders = ",".join("?" * len(ids))
+            c_rows = conn.execute(
+                f"SELECT iface_id, definition, launch_summary_json FROM interface_contents WHERE iface_id IN ({placeholders})",
+                ids,
+            ).fetchall()
+            for cr in c_rows:
+                contents_by_id[cr["iface_id"]] = (
+                    cr["definition"],
+                    json.loads(cr["launch_summary_json"]) if cr["launch_summary_json"] else None,
+                )
+
+        results = []
+        for score, _pkg, _kind, _path, r in page_rows:
+            defn, lsum = contents_by_id.get(r["id"], (None, None)) if include_content else (None, None)
+            results.append(
+                {
+                    "package": r["package"],
+                    "repo": r["repo"],
+                    "kind": r["kind"],
+                    "name": r["name"],
+                    "path": r["path"],
+                    "browse_uri": r["browse_uri"],
+                    "raw_uri": r["raw_uri"],
+                    "has_definition": bool(r["has_definition"]),
+                    "has_summary": bool(r["has_summary"]),
+                    "definition": defn,
+                    "launch_summary": lsum,
+                    "score": score,
+                }
+            )
         return {
             "distro": resolved_distro,
             "query": query,
@@ -1457,4 +1828,371 @@ class SQLiteQueryStore:
             "package": package,
             "present_in": present_in,
             "distros": distros_map,
+        }
+
+    # ------------------------------------------------------------------
+    # Tool 10: get_interface_details (New)
+    # ------------------------------------------------------------------
+
+    def get_interface_details(
+        self,
+        package: str,
+        path: str,
+        distro: str | None = None,
+    ) -> dict[str, Any]:
+        resolved_distro = self.resolve_distro(distro)
+        conn = self._get_conn()
+        r = conn.execute(
+            "SELECT i.package, i.repo, i.kind, i.name, i.path, i.browse_uri, i.raw_uri, "
+            "c.definition, c.launch_summary_json "
+            "FROM interfaces i "
+            "LEFT JOIN interface_contents c ON c.iface_id = i.id "
+            "WHERE i.distro = ? AND i.package = ? AND i.path = ?",
+            (resolved_distro, package, path),
+        ).fetchone()
+        if r is None:
+            raise NotFoundError(
+                f"Interface '{path}' not found in package '{package}' (distro '{resolved_distro}')"
+            )
+
+        kind = r["kind"]
+        definition = r["definition"] if kind in ("msg", "srv", "action") else None
+        launch_summary = (
+            json.loads(r["launch_summary_json"])
+            if kind == "launch" and r["launch_summary_json"]
+            else None
+        )
+        return {
+            "distro": resolved_distro,
+            "package": r["package"],
+            "repo": r["repo"],
+            "kind": kind,
+            "name": r["name"],
+            "path": r["path"],
+            "browse_uri": r["browse_uri"],
+            "raw_uri": r["raw_uri"],
+            "definition": definition,
+            "launch_summary": launch_summary,
+        }
+
+    def get_interface_resource(
+        self,
+        distro: str,
+        package: str,
+        kind: str,
+        name: str,
+    ) -> tuple[str, str]:
+        """Lookup interface resource content and MIME type for ros://distro/{distro}/package/{pkg}/interface/{kind}/{name}."""
+        if kind not in VALID_INTERFACE_KINDS:
+            raise NotFoundError(f"Unknown interface kind '{kind}'")
+        resolved_distro = self.resolve_distro(distro)
+        conn = self._get_conn()
+        r = conn.execute(
+            "SELECT i.kind, c.definition, c.launch_summary_json "
+            "FROM interfaces i "
+            "LEFT JOIN interface_contents c ON c.iface_id = i.id "
+            "WHERE i.distro = ? AND i.package = ? AND i.kind = ? AND i.name = ? "
+            "ORDER BY i.path ASC LIMIT 1",
+            (resolved_distro, package, kind, name),
+        ).fetchone()
+        if r is None:
+            raise NotFoundError(
+                f"Interface {kind}/{name} not found in package '{package}' (distro '{resolved_distro}')"
+            )
+        if kind == "launch":
+            if not r["launch_summary_json"]:
+                raise NotFoundError(
+                    f"No cached launch_summary for launch/{name} in package '{package}' (distro '{resolved_distro}')"
+                )
+            return str(r["launch_summary_json"]), "application/json"
+        if r["definition"] is None:
+            raise NotFoundError(
+                f"No cached definition for {kind}/{name} in package '{package}' (distro '{resolved_distro}')"
+            )
+        return str(r["definition"]), "text/plain"
+
+    # ------------------------------------------------------------------
+    # Tool 11: search_plugins (New)
+    # ------------------------------------------------------------------
+
+    def search_plugins(
+        self,
+        *,
+        query: str = "",
+        base_class_type: str | None = None,
+        package: str | None = None,
+        distro: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        self._validate_pagination(limit, offset, max_limit=100)
+        resolved_distro = self.resolve_distro(distro)
+        conn = self._get_conn()
+
+        where_clauses = ["pl.distro = ?"]
+        params: list[Any] = [resolved_distro]
+
+        if package is not None and package.strip():
+            where_clauses.append("pl.package = ?")
+            params.append(package.strip())
+        if base_class_type is not None and base_class_type.strip():
+            where_clauses.append("INSTR(LOWER(pl.base_class_type), LOWER(?)) > 0")
+            params.append(base_class_type.strip())
+
+        select_cols = (
+            "pl.package, pl.repo, pl.xml_path, pl.library_path, pl.name, pl.type, "
+            "pl.base_class_type, pl.description, pl.browse_uri, pl.raw_uri, "
+            "p.released, p.is_deprecated, p.dependants_count, p.repo_stars"
+        )
+
+        and_q, or_q = build_fts_queries(query)
+
+        def _fetch_fts(fts_expr: str) -> list[sqlite3.Row]:
+            sql = (
+                f"SELECT {select_cols}, bm25(plugins_fts, 0.0, 10.0, 8.0, 8.0, 5.0, 3.0, 2.0) AS raw_bm25 "
+                "FROM plugins_fts "
+                "JOIN plugin_classes pl ON pl.id = plugins_fts.rowid "
+                "JOIN packages p ON p.id = pl.pkg_id "
+                f"WHERE plugins_fts MATCH ? AND {' AND '.join(where_clauses)}"
+            )
+            return conn.execute(sql, [fts_expr, *params]).fetchall()
+
+        if and_q is None:
+            sql = (
+                f"SELECT {select_cols}, 0.0 AS raw_bm25 "
+                "FROM plugin_classes pl JOIN packages p ON p.id = pl.pkg_id "
+                f"WHERE {' AND '.join(where_clauses)}"
+            )
+            rows = conn.execute(sql, params).fetchall()
+        else:
+            rows = _fetch_fts(and_q)
+            if not rows and or_q and or_q != and_q:
+                rows = _fetch_fts(or_q)
+
+        scored: list[tuple[float, str, str, str, str, sqlite3.Row]] = []
+        for r in rows:
+            feat = PluginScoreFeatures(
+                name=r["name"],
+                plugin_type=r["type"],
+                base_class_type=r["base_class_type"],
+                package=r["package"],
+                released=bool(r["released"]),
+                is_deprecated=bool(r["is_deprecated"]),
+                dependants_count=r["dependants_count"],
+                stars=r["repo_stars"],
+                raw_bm25=float(r["raw_bm25"]),
+            )
+            score = self.scorer.score_plugin(feat, query)
+            scored.append((score, r["package"], r["xml_path"], r["name"], r["type"], r))
+
+        # Deterministic ordering across pages: (score DESC, package ASC, xml_path ASC, name ASC, type ASC)
+        scored.sort(key=lambda x: (-x[0], x[1], x[2], x[3], x[4]))
+        page_rows, has_more, next_offset = self._paginate_slice(scored, offset, limit)
+        results = [
+            {
+                "package": r["package"],
+                "repo": r["repo"],
+                "xml_path": r["xml_path"],
+                "library_path": r["library_path"],
+                "name": r["name"],
+                "type": r["type"],
+                "base_class_type": r["base_class_type"],
+                "description": r["description"],
+                "browse_uri": r["browse_uri"],
+                "raw_uri": r["raw_uri"],
+                "score": score,
+            }
+            for score, _pkg, _xml, _name, _type, r in page_rows
+        ]
+        return {
+            "distro": resolved_distro,
+            "query": query,
+            "base_class_type": base_class_type,
+            "package": package,
+            "total_matches": len(scored),
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
+            "next_offset": next_offset,
+            "results": results,
+        }
+
+    # ------------------------------------------------------------------
+    # Tool 12: search_system_dependencies (New)
+    # ------------------------------------------------------------------
+
+    def search_system_dependencies(
+        self,
+        *,
+        query: str = "",
+        os_name: str | None = None,
+        os_version: str | None = None,
+        installer: str | None = None,
+        used_only: bool = False,
+        distro: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        self._validate_pagination(limit, offset, max_limit=100)
+        resolved_distro = self.resolve_distro(distro)
+
+        if not self._distro_has_rosdep.get(resolved_distro, False):
+            return {
+                "distro": resolved_distro,
+                "query": query,
+                "has_rosdep": False,
+                "total_matches": 0,
+                "offset": offset,
+                "limit": limit,
+                "has_more": False,
+                "next_offset": None,
+                "results": [],
+            }
+
+        conn = self._get_conn()
+        where_clauses = ["rd.distro = ?"]
+        params: list[Any] = [resolved_distro]
+
+        if used_only:
+            where_clauses.append("rd.dependants_count > 0")
+        if installer is not None and installer.strip():
+            where_clauses.append(
+                "EXISTS (SELECT 1 FROM rosdep_installers ri WHERE ri.rosdep_id = rd.id AND ri.installer_lower = LOWER(?))"
+            )
+            params.append(installer.strip())
+
+        select_cols = (
+            "rd.key, rd.description, rd.platforms_json, rd.installers_json, "
+            "rd.dependants_json, rd.dependants_count, rd.resolved_json"
+        )
+
+        and_q, or_q = build_fts_queries(query)
+
+        def _fetch_fts(fts_expr: str) -> list[sqlite3.Row]:
+            sql = (
+                f"SELECT {select_cols}, bm25(rosdeps_fts, 0.0, 12.0, 6.0, 5.0, 3.0) AS raw_bm25 "
+                "FROM rosdeps_fts "
+                "JOIN rosdeps rd ON rd.id = rosdeps_fts.rowid "
+                f"WHERE rosdeps_fts MATCH ? AND {' AND '.join(where_clauses)}"
+            )
+            return conn.execute(sql, [fts_expr, *params]).fetchall()
+
+        if and_q is None:
+            sql = f"SELECT {select_cols}, 0.0 AS raw_bm25 FROM rosdeps rd WHERE {' AND '.join(where_clauses)}"
+            rows = conn.execute(sql, params).fetchall()
+        else:
+            rows = _fetch_fts(and_q)
+            if not rows and or_q and or_q != and_q:
+                rows = _fetch_fts(or_q)
+
+        os_n = os_name.strip() if (os_name and os_name.strip()) else None
+        os_v = os_version.strip() if (os_version and os_version.strip()) else None
+
+        scored: list[tuple[float, str, sqlite3.Row]] = []
+        for r in rows:
+            if os_n is not None or os_v is not None:
+                resolved_map = json.loads(r["resolved_json"])
+                if not matches_rosdep_os_filter(resolved_map, os_n, os_v):
+                    continue
+            feat = RosdepScoreFeatures(
+                key=r["key"],
+                dependants_count=r["dependants_count"],
+                raw_bm25=float(r["raw_bm25"]),
+            )
+            score = self.scorer.score_rosdep(feat, query)
+            scored.append((score, r["key"], r))
+
+        # Deterministic ordering across pages: (score DESC, key ASC)
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        page_rows, has_more, next_offset = self._paginate_slice(scored, offset, limit)
+        results = [
+            {
+                "key": r["key"],
+                "description": r["description"],
+                "platforms": json.loads(r["platforms_json"]),
+                "installers": json.loads(r["installers_json"]),
+                "dependants_count": r["dependants_count"],
+                "sample_packages": json.loads(r["dependants_json"])[:5],
+                "score": score,
+            }
+            for score, _key, r in page_rows
+        ]
+        return {
+            "distro": resolved_distro,
+            "query": query,
+            "has_rosdep": True,
+            "total_matches": len(scored),
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
+            "next_offset": next_offset,
+            "results": results,
+        }
+
+    # ------------------------------------------------------------------
+    # Tool 13: get_system_dependency (New)
+    # ------------------------------------------------------------------
+
+    def get_system_dependency(
+        self,
+        key: str,
+        *,
+        os_name: str | None = None,
+        os_version: str | None = None,
+        distro: str | None = None,
+        dependants_limit: int = 100,
+        dependants_offset: int = 0,
+    ) -> dict[str, Any]:
+        self._validate_pagination(
+            dependants_limit,
+            dependants_offset,
+            max_limit=500,
+            limit_name="dependants_limit",
+            offset_name="dependants_offset",
+        )
+        resolved_distro = self.resolve_distro(distro)
+        if not self._distro_has_rosdep.get(resolved_distro, False):
+            raise NotFoundError(
+                f"Distro '{resolved_distro}' does not contain rosdep_resources"
+            )
+
+        conn = self._get_conn()
+        r = conn.execute(
+            "SELECT rd.key, rd.description, rd.platforms_json, rd.installers_json, "
+            "rd.dependants_json, rd.resolved_json, rr.raw_json "
+            "FROM rosdeps rd LEFT JOIN rosdep_raw rr ON rr.rosdep_id = rd.id "
+            "WHERE rd.distro = ? AND rd.key = ?",
+            (resolved_distro, key),
+        ).fetchone()
+        if r is None:
+            raise NotFoundError(
+                f"System dependency '{key}' not found in distro '{resolved_distro}'"
+            )
+
+        resolved_map = json.loads(r["resolved_json"])
+        os_n = os_name.strip() if (os_name and os_name.strip()) else None
+        os_v = os_version.strip() if (os_version and os_version.strip()) else None
+        filtered_resolved = filter_rosdep_resolved(resolved_map, os_n, os_v)
+
+        all_dependants: list[str] = json.loads(r["dependants_json"])
+        dep_page, dep_has_more, dep_next_offset = self._paginate_slice(
+            all_dependants, dependants_offset, dependants_limit
+        )
+
+        return {
+            "distro": resolved_distro,
+            "key": r["key"],
+            "description": r["description"],
+            "platforms": json.loads(r["platforms_json"]),
+            "installers": json.loads(r["installers_json"]),
+            "resolved": filtered_resolved,
+            "raw": json.loads(r["raw_json"]) if r["raw_json"] else None,
+            "dependants": {
+                "total_dependants": len(all_dependants),
+                "offset": dependants_offset,
+                "limit": dependants_limit,
+                "has_more": dep_has_more,
+                "next_offset": dep_next_offset,
+                "packages": dep_page,
+            },
         }

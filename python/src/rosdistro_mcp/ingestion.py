@@ -1,12 +1,12 @@
-"""V3 extended cache ingestion, source/release merging, package.xml parsing, and graph computation."""
+"""Format 3 extended cache ingestion: source/release merge, package.xml, plugins, launch, rosdep, graph."""
 
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
 import logging
-import re
 from typing import Any
+import xml.etree.ElementTree as ET
 
 from catkin_pkg.package import InvalidPackage, parse_package_string
 
@@ -19,8 +19,6 @@ from rosdistro_mcp.urls import (
 )
 
 logger = logging.getLogger(__name__)
-
-_TRUNCATED_RE = re.compile(r"^Truncated content at \d+ of \d+ lines$")
 
 DEP_ROLES: tuple[str, ...] = (
     "build_depend",
@@ -43,9 +41,9 @@ CORE_TIERS: tuple[str, ...] = (
 @dataclass(frozen=True)
 class DistroMetadata:
     name: str
-    distribution_type: str
+    distribution_type: str | None = None
     distribution_status: str | None = None
-    python_version: int = 3
+    python_version: int | None = None
 
 
 @dataclass
@@ -55,6 +53,40 @@ class InterfaceRecord:
     path: str
     browse_uri: str
     raw_uri: str | None
+    definition: str | None = None
+    launch_summary: dict[str, Any] | None = None
+    has_definition: bool = False
+    has_summary: bool = False
+    launch_format: str | None = None
+    arg_count: int = 0
+    node_count: int = 0
+    include_count: int = 0
+
+
+@dataclass
+class PluginClassRecord:
+    xml_path: str
+    library_path: str | None
+    name: str
+    plugin_type: str
+    base_class_type: str
+    description: str
+    browse_uri: str
+    raw_uri: str | None
+
+
+@dataclass
+class RosdepRecord:
+    distro: str
+    key: str
+    description: str | None
+    platforms: list[str]
+    installers: list[str]
+    raw: dict[str, Any] | None
+    resolved: dict[str, Any]
+    dependants: list[str]
+    dependants_count: int
+    resolved_package_names: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -76,6 +108,7 @@ class PackageRecord:
     release_version: str | None
     core_tier: str | None
     plugins: list[dict[str, str]]
+    plugin_classes: list[PluginClassRecord]
     deps_ros: list[str]
     deps_system: list[str]
     deps_by_tag: dict[str, list[str]]
@@ -85,15 +118,21 @@ class PackageRecord:
     readme: str | None
     readme_source: str | None
     readme_truncated: bool
+    readme_kept_lines: int | None
+    readme_total_lines: int | None
     readme_browse_uri: str | None
     readme_raw_uri: str | None
     changelog: str | None
     changelog_source: str | None
     changelog_truncated: bool
+    changelog_kept_lines: int | None
+    changelog_total_lines: int | None
     changelog_browse_uri: str | None
     changelog_raw_uri: str | None
     contributing: str | None
     contributing_truncated: bool
+    contributing_kept_lines: int | None
+    contributing_total_lines: int | None
     contributing_browse_uri: str | None
     contributing_raw_uri: str | None
     docs_uri: str
@@ -149,15 +188,17 @@ class DistroData:
     packages: dict[str, PackageRecord] = field(default_factory=dict)
     repos: dict[str, RepoRecord] = field(default_factory=dict)
     failed_repo_count: int = 0
+    has_rosdep: bool = False
+    rosdeps: dict[str, RosdepRecord] = field(default_factory=dict)
+    plugin_count: int = 0
+    interface_definition_count: int = 0
+    launch_summary_count: int = 0
 
 
-def _is_truncated(text: str | None) -> bool:
-    if not text:
-        return False
-    lines = text.rstrip().splitlines()
-    if not lines:
-        return False
-    return bool(_TRUNCATED_RE.match(lines[-1]))
+def _extract_truncation(entry: Any) -> tuple[bool, int | None, int | None]:
+    if isinstance(entry, dict) and "kept_lines" in entry and "total_lines" in entry:
+        return True, int(entry["kept_lines"]), int(entry["total_lines"])
+    return False, None, None
 
 
 def _merge_distribution_file(dist_file: dict[str, Any] | list[Any]) -> tuple[dict[str, Any], dict[str, list[str]]]:
@@ -194,8 +235,17 @@ def _build_config_summary(config: dict[str, Any]) -> dict[str, Any]:
             if isinstance(v, dict) and bool(v.get("enabled"))
         ]
 
+    rosdep_cfg = config.get("rosdep")
+    if isinstance(rosdep_cfg, bool):
+        rosdep_enabled = rosdep_cfg
+    elif isinstance(rosdep_cfg, dict):
+        rosdep_enabled = bool(rosdep_cfg.get("enabled", False))
+    else:
+        rosdep_enabled = False
+
     return {
         "fallback_src_to_doc": bool(config.get("fallback_src_to_doc", False)),
+        "rosdep_enabled": rosdep_enabled,
         "enabled_release_resources": enabled_keys(config.get("release_package_resources")),
         "enabled_source_resources": enabled_keys(config.get("source_package_resources")),
         "enabled_source_metadata": enabled_keys(config.get("source_repo_metadata")),
@@ -217,6 +267,192 @@ def _expand_release_tag(
     return str(release_version or fallback)
 
 
+def parse_plugin_definitions(
+    plugin_defs_map: dict[str, Any],
+    *,
+    pkg_browse_uri: str,
+    pkg_raw_uri: str | None,
+    is_standard_host: bool,
+    distro: str = "",
+    pkg_name: str = "",
+) -> list[PluginClassRecord]:
+    """Parse pluginlib XML definitions per contract §3.4."""
+    if not isinstance(plugin_defs_map, dict):
+        return []
+    classes: list[PluginClassRecord] = []
+    for xml_path, xml_str in sorted(plugin_defs_map.items()):
+        if not isinstance(xml_str, str) or not xml_str.strip():
+            continue
+        try:
+            root = ET.fromstring(xml_str)
+        except ET.ParseError as exc:
+            logger.warning(
+                "Skipping malformed plugin XML %s for %s in %s: %s",
+                xml_path,
+                pkg_name,
+                distro,
+                exc,
+            )
+            continue
+
+        b_uri, r_uri = make_file_urls(pkg_browse_uri, pkg_raw_uri, is_standard_host, xml_path)
+        libraries = [root] if root.tag == "library" else root.findall("library")
+        for lib in libraries:
+            raw_lib_path = lib.attrib.get("path")
+            lib_path = (
+                raw_lib_path.strip()
+                if isinstance(raw_lib_path, str) and raw_lib_path.strip()
+                else None
+            )
+            for cls in lib.findall("class"):
+                cls_type = (cls.attrib.get("type") or "").strip()
+                base_type = (cls.attrib.get("base_class_type") or "").strip()
+                cls_name = (cls.attrib.get("name") or "").strip() or cls_type
+                desc_elem = cls.find("description")
+                desc = " ".join((desc_elem.text or "").split()) if desc_elem is not None else ""
+                classes.append(
+                    PluginClassRecord(
+                        xml_path=str(xml_path),
+                        library_path=lib_path,
+                        name=cls_name,
+                        plugin_type=cls_type,
+                        base_class_type=base_type,
+                        description=desc,
+                        browse_uri=b_uri,
+                        raw_uri=r_uri,
+                    )
+                )
+
+    classes.sort(key=lambda c: (c.xml_path, c.base_class_type, c.name, c.plugin_type))
+    return classes
+
+
+def extract_rosdep_summary(resolved: Any) -> tuple[list[str], list[str], str | None, list[str]]:
+    """Extract (platforms, installers, description, resolved_package_names) per contract §3.6."""
+    if not isinstance(resolved, dict):
+        return [], [], None, []
+
+    platforms = sorted(str(k) for k in resolved.keys())
+    installers_set: set[str] = set()
+    pkg_names_set: set[str] = set()
+    for vers in resolved.values():
+        if not isinstance(vers, dict):
+            continue
+        for insts in vers.values():
+            if not isinstance(insts, dict):
+                continue
+            for inst_k, spec in insts.items():
+                installers_set.add(str(inst_k))
+                if isinstance(spec, dict) and isinstance(spec.get("packages"), dict):
+                    pkg_names_set.update(str(pk) for pk in spec["packages"].keys())
+    installers = sorted(installers_set)
+
+    description: str | None = None
+    ordered_os = [p for p in ("debian", "ubuntu") if p in resolved] + sorted(
+        p for p in resolved if p not in ("debian", "ubuntu")
+    )
+    for os_n in ordered_os:
+        vers = resolved.get(os_n)
+        if not isinstance(vers, dict):
+            continue
+        for ver_k in sorted(vers.keys()):
+            insts = vers.get(ver_k)
+            if not isinstance(insts, dict):
+                continue
+            for inst_k in sorted(insts.keys()):
+                spec = insts.get(inst_k)
+                pkgs = spec.get("packages") if isinstance(spec, dict) else None
+                if not isinstance(pkgs, dict):
+                    continue
+                for pkg_k in sorted(pkgs.keys()):
+                    meta = pkgs.get(pkg_k)
+                    desc = meta.get("description") if isinstance(meta, dict) else None
+                    if isinstance(desc, str) and desc.strip():
+                        description = desc.strip()
+                        break
+                if description is not None:
+                    break
+            if description is not None:
+                break
+        if description is not None:
+            break
+
+    return platforms, installers, description, sorted(pkg_names_set)
+
+
+def filter_rosdep_resolved(
+    resolved: dict[str, Any],
+    os_name: str | None = None,
+    os_version: str | None = None,
+) -> dict[str, Any]:
+    """Filter a rosdep `resolved` mapping per contract §3.6 exact `*` wildcard fallback rule."""
+    if os_name is None and os_version is None:
+        return resolved
+
+    if os_name is not None:
+        os_entry = resolved[os_name] if os_name in resolved else resolved.get("*")
+        if os_version is None:
+            return {os_name: os_entry} if os_entry is not None else {}
+
+        if isinstance(os_entry, dict) and (os_version in os_entry or "*" in os_entry):
+            ver_val = os_entry[os_version] if os_version in os_entry else os_entry["*"]
+            return {os_name: {os_version: ver_val}}
+
+        if os_name != "*" and isinstance(resolved.get("*"), dict):
+            wild = resolved["*"]
+            if os_version in wild or "*" in wild:
+                ver_val = wild[os_version] if os_version in wild else wild["*"]
+                return {os_name: {os_version: ver_val}}
+
+        return {}
+
+    # os_name is None and os_version is not None
+    assert os_version is not None
+    out: dict[str, Any] = {}
+    for os_k, vers in resolved.items():
+        if isinstance(vers, dict) and (os_version in vers or "*" in vers):
+            ver_val = vers[os_version] if os_version in vers else vers["*"]
+            out[os_k] = {os_version: ver_val}
+    return out
+
+
+def matches_rosdep_os_filter(
+    resolved: dict[str, Any],
+    os_name: str | None = None,
+    os_version: str | None = None,
+) -> bool:
+    """Return True iff `resolved` has a non-null rule matching (os_name, os_version) per §4.12."""
+    if os_name is None and os_version is None:
+        return True
+
+    if os_name is not None and os_version is not None:
+        filtered = filter_rosdep_resolved(resolved, os_name, os_version)
+        entry = filtered.get(os_name)
+        return isinstance(entry, dict) and entry.get(os_version) is not None
+
+    if os_name is not None:
+        # Check exact os_name entry first; if absent or all-null, also allow wildcard '*' fallback.
+        os_entry = resolved[os_name] if os_name in resolved else resolved.get("*")
+        if isinstance(os_entry, dict) and any(v is not None for v in os_entry.values()):
+            return True
+        if os_name != "*" and os_name not in resolved:
+            wild = resolved.get("*")
+            if isinstance(wild, dict) and any(v is not None for v in wild.values()):
+                return True
+        return False
+
+    # os_name is None, os_version is not None
+    assert os_version is not None
+    for vers in resolved.values():
+        if isinstance(vers, dict):
+            if os_version in vers:
+                if vers[os_version] is not None:
+                    return True
+            elif "*" in vers and vers["*"] is not None:
+                return True
+    return False
+
+
 def ingest_distro_cache(
     distro_name: str,
     cache_data: dict[str, Any],
@@ -224,17 +460,24 @@ def ingest_distro_cache(
     meta: DistroMetadata | None = None,
     loaded_at: str,
 ) -> DistroData:
-    """Ingest a schema-validated V3 extended cache dict into structured DistroData."""
+    """Ingest a schema-validated Format 3 extended cache dict into structured DistroData."""
     effective_name = distro_name or str(cache_data.get("name", ""))
-    dist_type = infer_distribution_type(
-        effective_name, meta.distribution_type if meta is not None else None
-    )
-    dist_status = meta.distribution_status if meta is not None else (
+
+    # Self-describing metadata priority (§3.1): cache JSON -> index-v4.yaml -> heuristic
+    raw_dist_type = cache_data.get("distribution_type") or (meta.distribution_type if meta is not None else None)
+    dist_type = infer_distribution_type(effective_name, raw_dist_type)
+
+    raw_dist_status = cache_data.get("distribution_status")
+    if raw_dist_status is None and meta is not None:
+        raw_dist_status = meta.distribution_status
+    dist_status = raw_dist_status if raw_dist_status is not None else (
         "rolling" if effective_name == "rolling" else None
     )
-    py_ver = infer_python_version(
-        effective_name, meta.python_version if meta is not None else None
-    )
+
+    raw_py_ver = cache_data.get("python_version")
+    if raw_py_ver is None and meta is not None:
+        raw_py_ver = meta.python_version
+    py_ver = infer_python_version(effective_name, raw_py_ver, distribution_type=dist_type)
 
     config = cache_data.get("config") or {}
     config_summary = _build_config_summary(config)
@@ -242,8 +485,8 @@ def ingest_distro_cache(
     rel_res: dict[str, Any] = cache_data.get("release_resources") or {}
     src_repos: dict[str, Any] = cache_data.get("source_repo_resources") or {}
     failed_repos: dict[str, Any] = cache_data.get("failed_source_repos") or {}
+    rosdep_res = cache_data.get("rosdep_resources")
 
-    # Compute distro last_updated = max _last_update_time across source_repo_resources
     update_times = [
         str(r_data["_last_update_time"])
         for r_data in src_repos.values()
@@ -257,8 +500,6 @@ def ingest_distro_cache(
         "ROS_PYTHON_VERSION": str(py_ver),
     }
 
-    # First pass: collect raw package specs & parse package.xml so we know every package's
-    # true <name> (even when source_repo_resources uses "" as dict key!) before partitioning deps.
     raw_pkg_items: list[dict[str, Any]] = []
     repo_records: dict[str, RepoRecord] = {}
     repo_to_pkg_names: dict[str, list[str]] = {}
@@ -300,7 +541,12 @@ def ingest_distro_cache(
         repo_urls = synthesize_urls(
             uri, vcs_type, version, ref or version, "", effective_name, "", dist_type
         )
-        status_per_pkg = r_spec.get("status_per_package") if isinstance(r_spec.get("status_per_package"), dict) else {}
+        status_per_pkg = (
+            r_spec.get("status_per_package") if isinstance(r_spec.get("status_per_package"), dict) else {}
+        )
+        repo_trunc = r_cache.get("_truncation") if isinstance(r_cache.get("_truncation"), dict) else {}
+        contrib_content = r_cache.get("_contributing") or None
+        contrib_trunc = repo_trunc.get("_contributing") if contrib_content else None
 
         repo_to_pkg_names[repo_name] = []
         is_ignored = bool(r_cache.get("_ignored") or r_cache.get("_rosindex_ignore"))
@@ -316,8 +562,8 @@ def ingest_distro_cache(
         )
 
         if raw_src_pkgs:
-            for p_key, p_data in sorted(raw_src_pkgs.items()):
-                r_p = rel_res.get(p_key) if isinstance(rel_res.get(p_key), dict) else {}
+            for p_name, p_data in sorted(raw_src_pkgs.items()):
+                r_p = rel_res.get(p_name) if isinstance(rel_res.get(p_name), dict) else {}
                 pkg_xml = p_data.get("package.xml") or r_p.get("package.xml")
                 if not pkg_xml:
                     continue
@@ -327,33 +573,40 @@ def ingest_distro_cache(
                 try:
                     cp = parse_package_string(pkg_xml)
                 except (InvalidPackage, Exception) as exc:
-                    logger.warning("Skipping invalid package.xml for %s/%s in %s: %s", repo_name, p_key, effective_name, exc)
+                    logger.warning(
+                        "Skipping invalid package.xml for %s/%s in %s: %s",
+                        repo_name,
+                        p_name,
+                        effective_name,
+                        exc,
+                    )
                     continue
 
-                p_name = cp.name
-                # If source dict key differed from <name> (e.g. key == ""), also check release_resources[p_name]
-                if not r_p and p_name != p_key and isinstance(rel_res.get(p_name), dict):
-                    r_p = rel_res[p_name]
-
-                pkg_path = str(p_data.get("package_path") or "")
+                pkg_path = str(p_data["package_path"])
+                p_trunc = p_data.get("_truncation") if isinstance(p_data.get("_truncation"), dict) else {}
+                r_trunc = r_p.get("_truncation") if isinstance(r_p.get("_truncation"), dict) else {}
 
                 readme = p_data.get("README.md")
                 readme_source: str | None = "package" if readme else None
+                readme_trunc = p_trunc.get("README.md") if readme else None
                 if not readme and r_p.get("README.md"):
                     readme = r_p["README.md"]
                     readme_source = "release"
+                    readme_trunc = r_trunc.get("README.md")
                 if not readme and pkg_path in ("", ".") and r_cache.get("_readme"):
                     readme = r_cache["_readme"]
                     readme_source = "repo_root"
+                    readme_trunc = repo_trunc.get("_readme")
 
                 changelog = p_data.get("CHANGELOG.rst")
                 changelog_source: str | None = "package" if changelog else None
+                changelog_trunc = p_trunc.get("CHANGELOG.rst") if changelog else None
                 if not changelog and r_p.get("CHANGELOG.rst"):
                     changelog = r_p["CHANGELOG.rst"]
                     changelog_source = "release"
+                    changelog_trunc = r_trunc.get("CHANGELOG.rst")
 
-                contributing = r_cache.get("_contributing") or None
-                pkg_status_ov = status_per_pkg.get(p_name) if isinstance(status_per_pkg.get(p_name), dict) else {}
+                pkg_status_ov = status_per_pkg.get(cp.name) if isinstance(status_per_pkg.get(cp.name), dict) else {}
 
                 raw_pkg_items.append(
                     {
@@ -362,13 +615,21 @@ def ingest_distro_cache(
                         "pkg_path": pkg_path,
                         "readme": readme or None,
                         "readme_source": readme_source,
+                        "readme_trunc": readme_trunc,
                         "changelog": changelog or None,
                         "changelog_source": changelog_source,
-                        "contributing": contributing,
+                        "changelog_trunc": changelog_trunc,
+                        "contributing": contrib_content,
+                        "contributing_trunc": contrib_trunc,
                         "launch_files": list(p_data.get("launch_files") or r_p.get("launch_files") or []),
                         "msg_files": list(p_data.get("msg_files") or r_p.get("msg_files") or []),
                         "srv_files": list(p_data.get("srv_files") or r_p.get("srv_files") or []),
                         "action_files": list(p_data.get("action_files") or r_p.get("action_files") or []),
+                        "msg_definitions": dict(p_data.get("msg_definitions") or {}),
+                        "srv_definitions": dict(p_data.get("srv_definitions") or {}),
+                        "action_definitions": dict(p_data.get("action_definitions") or {}),
+                        "plugin_definitions": dict(p_data.get("plugin_definitions") or {}),
+                        "launch_summaries": dict(p_data.get("launch_summaries") or {}),
                         "uri": uri,
                         "vcs_type": vcs_type,
                         "browse_ref": version,
@@ -385,7 +646,7 @@ def ingest_distro_cache(
                         "package_status_description": pkg_status_ov.get("status_description"),
                     }
                 )
-                repo_to_pkg_names[repo_name].append(p_name)
+                repo_to_pkg_names[repo_name].append(cp.name)
         elif rel_spec is not None and not is_ignored:
             rel_pkgs = [str(p) for p in (rel_spec.get("packages") or [repo_name])]
             tag_tpl = (rel_spec.get("tags") or {}).get("release")
@@ -400,11 +661,17 @@ def ingest_distro_cache(
                 try:
                     cp = parse_package_string(pkg_xml)
                 except (InvalidPackage, Exception) as exc:
-                    logger.warning("Skipping invalid release package.xml for %s in %s: %s", p_name, effective_name, exc)
+                    logger.warning(
+                        "Skipping invalid release package.xml for %s in %s: %s",
+                        p_name,
+                        effective_name,
+                        exc,
+                    )
                     continue
 
                 pkg_path = "" if len(rel_pkgs) == 1 else p_name
                 b_ref = _expand_release_tag(tag_tpl, p_name, release_version, version)
+                r_trunc = r_p.get("_truncation") if isinstance(r_p.get("_truncation"), dict) else {}
                 readme = r_p.get("README.md") or None
                 changelog = r_p.get("CHANGELOG.rst") or None
                 pkg_status_ov = status_per_pkg.get(cp.name) if isinstance(status_per_pkg.get(cp.name), dict) else {}
@@ -416,13 +683,21 @@ def ingest_distro_cache(
                         "pkg_path": pkg_path,
                         "readme": readme,
                         "readme_source": "release" if readme else None,
+                        "readme_trunc": r_trunc.get("README.md") if readme else None,
                         "changelog": changelog,
                         "changelog_source": "release" if changelog else None,
+                        "changelog_trunc": r_trunc.get("CHANGELOG.rst") if changelog else None,
                         "contributing": None,
+                        "contributing_trunc": None,
                         "launch_files": list(r_p.get("launch_files") or []),
                         "msg_files": list(r_p.get("msg_files") or []),
                         "srv_files": list(r_p.get("srv_files") or []),
                         "action_files": list(r_p.get("action_files") or []),
+                        "msg_definitions": {},
+                        "srv_definitions": {},
+                        "action_definitions": {},
+                        "plugin_definitions": {},
+                        "launch_summaries": {},
                         "uri": uri,
                         "vcs_type": vcs_type,
                         "browse_ref": b_ref,
@@ -497,9 +772,12 @@ def ingest_distro_cache(
             raw_uri=f_urls.repo_raw_uri,
         )
 
-    # Second pass: evaluate conditions, partition ROS vs system deps, synthesize URLs
     all_pkg_names: set[str] = {item["cp"].name for item in raw_pkg_items}
     parsed_packages: dict[str, PackageRecord] = {}
+    sys_dep_dependants: dict[str, list[str]] = {}
+    total_plugins = 0
+    total_iface_defs = 0
+    total_launch_summaries = 0
 
     for item in raw_pkg_items:
         cp = item["cp"]
@@ -521,6 +799,8 @@ def ingest_distro_cache(
         all_deps = sorted({d for lst in by_tag.values() for d in lst})
         ros_deps = [d for d in all_deps if d in all_pkg_names]
         sys_deps = [d for d in all_deps if d not in all_pkg_names]
+        for sdep in sys_deps:
+            sys_dep_dependants.setdefault(sdep, []).append(p_name)
 
         deprecated_exports = [e for e in cp.exports if e.tagname == "deprecated"]
         is_deprecated = len(deprecated_exports) > 0
@@ -543,12 +823,27 @@ def ingest_distro_cache(
             dist_type,
         )
 
-        def _build_ifaces(kind: str, paths: list[str]) -> list[InterfaceRecord]:
+        plugin_classes = parse_plugin_definitions(
+            item["plugin_definitions"],
+            pkg_browse_uri=urls.pkg_browse_uri,
+            pkg_raw_uri=urls.pkg_raw_uri,
+            is_standard_host=urls.is_standard_host,
+            distro=effective_name,
+            pkg_name=p_name,
+        )
+        total_plugins += len(plugin_classes)
+
+        def _build_def_ifaces(kind: str, paths: list[str], defs_map: dict[str, Any]) -> list[InterfaceRecord]:
+            nonlocal total_iface_defs
             entries: list[InterfaceRecord] = []
             for rel_p in paths:
                 b_uri, r_uri = make_file_urls(
                     urls.pkg_browse_uri, urls.pkg_raw_uri, urls.is_standard_host, rel_p
                 )
+                defn = defs_map.get(rel_p)
+                has_def = defn is not None
+                if has_def:
+                    total_iface_defs += 1
                 entries.append(
                     InterfaceRecord(
                         kind=kind,
@@ -556,18 +851,51 @@ def ingest_distro_cache(
                         path=rel_p,
                         browse_uri=b_uri,
                         raw_uri=r_uri,
+                        definition=str(defn) if has_def else None,
+                        launch_summary=None,
+                        has_definition=has_def,
+                        has_summary=False,
+                    )
+                )
+            return entries
+
+        def _build_launch_ifaces(paths: list[str], summaries_map: dict[str, Any]) -> list[InterfaceRecord]:
+            nonlocal total_launch_summaries
+            entries: list[InterfaceRecord] = []
+            for rel_p in paths:
+                b_uri, r_uri = make_file_urls(
+                    urls.pkg_browse_uri, urls.pkg_raw_uri, urls.is_standard_host, rel_p
+                )
+                summary = summaries_map.get(rel_p)
+                has_sum = isinstance(summary, dict)
+                if has_sum:
+                    total_launch_summaries += 1
+                entries.append(
+                    InterfaceRecord(
+                        kind="launch",
+                        name=short_iface_name("launch", rel_p),
+                        path=rel_p,
+                        browse_uri=b_uri,
+                        raw_uri=r_uri,
+                        definition=None,
+                        launch_summary=summary if has_sum else None,
+                        has_definition=False,
+                        has_summary=has_sum,
+                        launch_format=str(summary["format"]) if has_sum else None,
+                        arg_count=len(summary.get("args") or []) if has_sum else 0,
+                        node_count=len(summary.get("nodes") or []) if has_sum else 0,
+                        include_count=len(summary.get("includes") or []) if has_sum else 0,
                     )
                 )
             return entries
 
         interfaces = {
-            "msg_files": _build_ifaces("msg", item["msg_files"]),
-            "srv_files": _build_ifaces("srv", item["srv_files"]),
-            "action_files": _build_ifaces("action", item["action_files"]),
-            "launch_files": _build_ifaces("launch", item["launch_files"]),
+            "msg_files": _build_def_ifaces("msg", item["msg_files"], item["msg_definitions"]),
+            "srv_files": _build_def_ifaces("srv", item["srv_files"], item["srv_definitions"]),
+            "action_files": _build_def_ifaces("action", item["action_files"], item["action_definitions"]),
+            "launch_files": _build_launch_ifaces(item["launch_files"], item["launch_summaries"]),
         }
 
-        # Synthesize doc URLs (contract §3.4)
         readme = item["readme"]
         readme_source = item["readme_source"]
         if readme:
@@ -577,6 +905,7 @@ def ingest_distro_cache(
             readme_browse, readme_raw = make_file_urls(rm_base_b, rm_base_r, urls.is_standard_host, rm_fname)
         else:
             readme_browse, readme_raw = None, None
+        rm_trunc, rm_kept, rm_total = _extract_truncation(item["readme_trunc"])
 
         changelog = item["changelog"]
         if changelog:
@@ -586,6 +915,7 @@ def ingest_distro_cache(
             )
         else:
             changelog_browse, changelog_raw = None, None
+        chg_trunc, chg_kept, chg_total = _extract_truncation(item["changelog_trunc"])
 
         contributing = item["contributing"]
         if contributing:
@@ -595,6 +925,7 @@ def ingest_distro_cache(
             )
         else:
             contrib_browse, contrib_raw = None, None
+        ctb_trunc, ctb_kept, ctb_total = _extract_truncation(item["contributing_trunc"])
 
         parsed_packages[p_name] = PackageRecord(
             distro=effective_name,
@@ -623,6 +954,7 @@ def ingest_distro_cache(
             release_version=item["release_version"],
             core_tier=None,
             plugins=plugins,
+            plugin_classes=plugin_classes,
             deps_ros=ros_deps,
             deps_system=sys_deps,
             deps_by_tag=by_tag,
@@ -631,16 +963,22 @@ def ingest_distro_cache(
             interfaces=interfaces,
             readme=readme,
             readme_source=readme_source,
-            readme_truncated=_is_truncated(readme),
+            readme_truncated=rm_trunc,
+            readme_kept_lines=rm_kept,
+            readme_total_lines=rm_total,
             readme_browse_uri=readme_browse,
             readme_raw_uri=readme_raw,
             changelog=changelog,
             changelog_source=item["changelog_source"],
-            changelog_truncated=_is_truncated(changelog),
+            changelog_truncated=chg_trunc,
+            changelog_kept_lines=chg_kept,
+            changelog_total_lines=chg_total,
             changelog_browse_uri=changelog_browse,
             changelog_raw_uri=changelog_raw,
             contributing=contributing,
-            contributing_truncated=_is_truncated(contributing),
+            contributing_truncated=ctb_trunc,
+            contributing_kept_lines=ctb_kept,
+            contributing_total_lines=ctb_total,
             contributing_browse_uri=contrib_browse,
             contributing_raw_uri=contrib_raw,
             docs_uri=urls.docs_uri,
@@ -659,7 +997,7 @@ def ingest_distro_cache(
             package_status_description=item["package_status_description"],
         )
 
-    # Third pass: reverse dependencies
+    # Reverse dependencies
     for p_name, pkg in parsed_packages.items():
         for dep in pkg.deps_ros:
             target = parsed_packages.get(dep)
@@ -669,7 +1007,7 @@ def ingest_distro_cache(
         pkg.dependants.sort()
         pkg.dependants_count = len(pkg.dependants)
 
-    # Fourth pass: core_tier BFS in exact priority order (contract §3.3)
+    # Core tier BFS in exact priority order (contract §3.7)
     for tier in CORE_TIERS:
         if tier not in parsed_packages:
             continue
@@ -684,6 +1022,31 @@ def ingest_distro_cache(
                 parsed_packages[cur].core_tier = tier
             queue.extend(parsed_packages[cur].deps_ros)
 
+    # Rosdep extraction (contract §3.6)
+    has_rosdep = False
+    rosdeps: dict[str, RosdepRecord] = {}
+    if isinstance(rosdep_res, dict) and isinstance(rosdep_res.get("keys"), dict):
+        has_rosdep = True
+        for k, entry in sorted(rosdep_res["keys"].items()):
+            if not isinstance(entry, dict):
+                continue
+            resolved_map = entry.get("resolved") if isinstance(entry.get("resolved"), dict) else {}
+            raw_map = entry.get("raw") if isinstance(entry.get("raw"), dict) else None
+            platforms, installers, desc, res_pkg_names = extract_rosdep_summary(resolved_map)
+            deps_for_k = sorted(set(sys_dep_dependants.get(k, [])))
+            rosdeps[str(k)] = RosdepRecord(
+                distro=effective_name,
+                key=str(k),
+                description=desc,
+                platforms=platforms,
+                installers=installers,
+                raw=raw_map,
+                resolved=resolved_map,
+                dependants=deps_for_k,
+                dependants_count=len(deps_for_k),
+                resolved_package_names=res_pkg_names,
+            )
+
     return DistroData(
         name=effective_name,
         distribution_type=dist_type,
@@ -695,4 +1058,9 @@ def ingest_distro_cache(
         packages=parsed_packages,
         repos=repo_records,
         failed_repo_count=len(failed_repos),
+        has_rosdep=has_rosdep,
+        rosdeps=rosdeps,
+        plugin_count=total_plugins,
+        interface_definition_count=total_iface_defs,
+        launch_summary_count=total_launch_summaries,
     )

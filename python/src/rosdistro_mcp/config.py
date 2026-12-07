@@ -96,7 +96,12 @@ def infer_distribution_type(distro_name: str, explicit_type: str | None = None) 
     return "ros2"
 
 
-def infer_python_version(distro_name: str, explicit_version: int | str | None = None) -> int:
+def infer_python_version(
+    distro_name: str,
+    explicit_version: int | str | None = None,
+    *,
+    distribution_type: str | None = None,
+) -> int:
     """Return python_version as int, defaulting to 3 for ROS 2 and Noetic."""
     if explicit_version is not None:
         try:
@@ -104,24 +109,29 @@ def infer_python_version(distro_name: str, explicit_version: int | str | None = 
         except (TypeError, ValueError):
             pass
     lower = distro_name.lower()
-    if lower in KNOWN_ROS1_DISTROS and lower != "noetic":
+    if (distribution_type == "ros1" or lower in KNOWN_ROS1_DISTROS) and lower != "noetic":
         return 2
     return 3
 
 
+def is_format3_json_path(url_or_path: str) -> bool:
+    """Return True iff the path component ends with .json or .json.zst."""
+    path = urlsplit(url_or_path).path.lower()
+    return path.endswith(".json") or path.endswith(".json.zst")
+
+
 def derive_extended_cache_url(distribution_cache_url: str) -> str:
-    """Derive extended cache URL from distribution_cache per contract §1.2."""
-    # Preserve ?query and #fragment
+    """Derive Format 3 JSON/zstd extended cache URL from distribution_cache per contract §1.2."""
     parts = urlsplit(distribution_cache_url)
     path = parts.path
     if path.endswith("-cache.yaml.gz"):
-        new_path = path[: -len("-cache.yaml.gz")] + "-extended-cache.yaml.gz"
+        new_path = path[: -len("-cache.yaml.gz")] + "-extended-cache.json.zst"
     elif path.endswith("-cache.yaml"):
-        new_path = path[: -len("-cache.yaml")] + "-extended-cache.yaml"
+        new_path = path[: -len("-cache.yaml")] + "-extended-cache.json"
     elif path.endswith(".yaml.gz"):
-        new_path = path[: -len(".yaml.gz")] + "-extended.yaml.gz"
+        new_path = path[: -len(".yaml.gz")] + "-extended.json.zst"
     elif path.endswith(".yaml"):
-        new_path = path[: -len(".yaml")] + "-extended.yaml"
+        new_path = path[: -len(".yaml")] + "-extended.json"
     else:
         new_path = path + "-extended"
     return urlunsplit((parts.scheme, parts.netloc, new_path, parts.query, parts.fragment))
@@ -147,6 +157,5 @@ def resolve_relative_url(base_index_url: str, rel_url: str) -> str:
         resolved = (base_file.parent / rel_url).resolve()
         return urlunsplit(("file", "", str(resolved), base_parts.query, ""))
 
-    # Local filesystem path
     base_file = Path(base_index_url)
     return str((base_file.parent / rel_url).resolve())

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import pytest
-
 from rosdistro_mcp.config import (
     derive_extended_cache_url,
     infer_distribution_type,
+    is_format3_json_path,
     resolve_default_distro,
     resolve_relative_url,
 )
@@ -108,15 +107,20 @@ def test_doc_filename_and_iface_short_names() -> None:
 
 
 def test_index_url_derivation_and_default_distro() -> None:
-    assert derive_extended_cache_url("jazzy-cache.yaml.gz") == "jazzy-extended-cache.yaml.gz"
-    assert derive_extended_cache_url("jazzy-cache.yaml?token=abc") == "jazzy-extended-cache.yaml?token=abc"
-    assert derive_extended_cache_url("custom.yaml.gz?v=1") == "custom-extended.yaml.gz?v=1"
-    assert derive_extended_cache_url("custom.yaml") == "custom-extended.yaml"
+    assert derive_extended_cache_url("jazzy-cache.yaml.gz") == "jazzy-extended-cache.json.zst"
+    assert derive_extended_cache_url("jazzy-cache.yaml?token=abc") == "jazzy-extended-cache.json?token=abc"
+    assert derive_extended_cache_url("custom.yaml.gz?v=1") == "custom-extended.json.zst?v=1"
+    assert derive_extended_cache_url("custom.yaml") == "custom-extended.json"
     assert derive_extended_cache_url("raw_cache?x=1") == "raw_cache-extended?x=1"
 
+    assert is_format3_json_path("rolling-extended-cache.json") is True
+    assert is_format3_json_path("rolling-extended-cache.json.zst?token=1") is True
+    assert is_format3_json_path("rolling-extended-cache.yaml.gz") is False
+    assert is_format3_json_path("rolling-extended-cache.yaml") is False
+
     assert (
-        resolve_relative_url("https://example.org/rosdistro/index-v4.yaml?ref=main", "jazzy-extended-cache.yaml.gz")
-        == "https://example.org/rosdistro/jazzy-extended-cache.yaml.gz?ref=main"
+        resolve_relative_url("https://example.org/rosdistro/index-v4.yaml?ref=main", "jazzy-extended-cache.json.zst")
+        == "https://example.org/rosdistro/jazzy-extended-cache.json.zst?ref=main"
     )
     assert resolve_default_distro(["humble", "jazzy", "rolling"]) == "rolling"
     assert resolve_default_distro(["humble", "jazzy"]) == "jazzy"
@@ -130,12 +134,25 @@ def test_tokenizer_and_safe_fts_queries() -> None:
     assert set(expand_word("LaserScan")) >= {"laserscan", "laser", "scan"}
     assert set(expand_word("NavigateToPose")) >= {"navigatetopose", "navigate", "to", "pose"}
 
-    indexed = tokenize_for_index("nav2_bt_navigator PointCloud2 msg/LaserScan.msg")
-    for expected in ("nav2", "bt", "navigator", "pointcloud2", "point", "cloud", "laserscan", "laser", "scan"):
+    indexed = tokenize_for_index("nav2_bt_navigator PointCloud2 msg/LaserScan.msg nav2_core::GlobalPlanner")
+    for expected in (
+        "nav2",
+        "bt",
+        "navigator",
+        "pointcloud2",
+        "point",
+        "cloud",
+        "laserscan",
+        "laser",
+        "scan",
+        "core",
+        "global",
+        "planner",
+        "globalplanner",
+    ):
         assert expected in indexed
 
-    # Adverse punctuation / FTS5 operators must produce safe quoted queries
-    for weird in ['"quoted" -not:this (a OR b) c++', "std_msgs/Header", "PointCloud2 LaserScan", "tf2"]:
+    for weird in ['"quoted" -not:this (a OR b) c++', "std_msgs/Header", "nav2_core::GlobalPlanner", "PointCloud2 LaserScan", "tf2"]:
         and_q, or_q = build_fts_queries(weird)
         assert and_q is not None and or_q is not None
         assert ":" not in and_q

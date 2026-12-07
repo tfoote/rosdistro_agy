@@ -1,8 +1,7 @@
-"""Strict Draft 2020-12 JSON Schema validation and YAML/gzip loading for V3 caches."""
+"""Strict Draft 2020-12 JSON Schema validation and Format 3 JSON/Zstd (+ index YAML) loading."""
 
 from __future__ import annotations
 
-import gzip
 from importlib import resources
 import json
 from pathlib import Path
@@ -11,11 +10,26 @@ from typing import Any
 from jsonschema import Draft202012Validator, ValidationError
 import yaml
 
+try:
+    from compression import zstd as _stdlib_zstd  # type: ignore[import-not-found]
+except ImportError:
+    _stdlib_zstd = None
+
+try:
+    import zstandard as _zstandard
+except ImportError:
+    _zstandard = None
+
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+GZIP_MAGIC = b"\x1f\x8b"
+# Upstream rosdistro uses ZSTD_WINDOW_LOG=27 (128 MiB); allow up to 2^28 for headroom.
+ZSTD_MAX_WINDOW_SIZE = 1 << 28
 
 
 class CacheValidationError(Exception):
-    """Raised when a V3 extended cache fails decompression, YAML parse, or schema validation."""
+    """Raised when a Format 3 extended cache fails decompression, JSON parse, or schema validation."""
 
     def __init__(
         self,
@@ -70,10 +84,10 @@ class SchemaValidator:
         self._validator = Draft202012Validator(self.schema)
 
     def validate(self, payload: Any, source_label: str = "<cache>") -> dict[str, Any]:
-        """Strictly validate a parsed V3 cache object or raise CacheValidationError."""
+        """Strictly validate a parsed Format 3 cache object or raise CacheValidationError."""
         if not isinstance(payload, dict):
             raise CacheValidationError(
-                f"Expected top-level mapping/object, got {type(payload).__name__}",
+                f"Expected top-level JSON object, got {type(payload).__name__}",
                 source=source_label,
                 json_path="$",
             )
@@ -93,20 +107,63 @@ class SchemaValidator:
         return payload
 
 
-def parse_yaml_bytes(
-    raw_bytes: bytes,
-    source_label: str = "<yaml>",
-    *,
-    is_gzip: bool | None = None,
-) -> Any:
-    """Decompress (if gzipped) and parse YAML with CSafeLoader (handling &/* aliases)."""
-    use_gzip = is_gzip if is_gzip is not None else (len(raw_bytes) >= 2 and raw_bytes[:2] == b"\x1f\x8b")
-    data_bytes = raw_bytes
-    if use_gzip:
+def decompress_zstd(raw_bytes: bytes, source_label: str = "<zst>") -> bytes:
+    """Decompress a Zstandard frame allowing window_log >= 27 (128 MiB)."""
+    if _stdlib_zstd is not None:
         try:
-            data_bytes = gzip.decompress(raw_bytes)
+            dctx = _stdlib_zstd.ZstdDecompressor(
+                options={_stdlib_zstd.DecompressionParameter.window_log_max: 27}
+            )
+            return dctx.decompress(raw_bytes)
         except Exception as exc:
-            raise CacheValidationError(f"Gzip decompression failed: {exc}", source=source_label) from exc
+            raise CacheValidationError(f"Zstandard decompression failed: {exc}", source=source_label) from exc
+    if _zstandard is not None:
+        try:
+            dctx = _zstandard.ZstdDecompressor(max_window_size=ZSTD_MAX_WINDOW_SIZE)
+            with dctx.stream_reader(raw_bytes) as reader:
+                return reader.read()
+        except Exception as exc:
+            raise CacheValidationError(f"Zstandard decompression failed: {exc}", source=source_label) from exc
+    raise CacheValidationError(
+        "No Zstandard decoder available (install 'zstandard' on Python < 3.14)",
+        source=source_label,
+    )
+
+
+def parse_yaml_bytes(raw_bytes: bytes, source_label: str = "<index.yaml>") -> Any:
+    """Parse rosdistro index YAML (index-v4.yaml / v2 / v3) with CSafeLoader."""
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CacheValidationError(f"UTF-8 decoding failed: {exc}", source=source_label) from exc
+    try:
+        return yaml.load(text, Loader=_YAML_LOADER)
+    except yaml.YAMLError as exc:
+        raise CacheValidationError(f"YAML parse error: {exc}", source=source_label) from exc
+
+
+def parse_json_cache_bytes(
+    raw_bytes: bytes,
+    source_label: str = "<cache.json>",
+    *,
+    is_zstd: bool | None = None,
+) -> Any:
+    """Decompress (if zstd) and strictly parse a Format 3 JSON cache payload.
+
+    Rejects gzip/YAML payloads explicitly (Format 3 clean break).
+    """
+    if len(raw_bytes) >= 2 and raw_bytes[:2] == GZIP_MAGIC:
+        raise CacheValidationError(
+            "Unsupported gzip/YAML Format 3 cache payload; expected .json or .json.zst",
+            source=source_label,
+        )
+
+    use_zstd = (
+        is_zstd
+        if is_zstd is not None
+        else (len(raw_bytes) >= 4 and raw_bytes[:4] == ZSTD_MAGIC)
+    )
+    data_bytes = decompress_zstd(raw_bytes, source_label=source_label) if use_zstd else raw_bytes
 
     try:
         text = data_bytes.decode("utf-8")
@@ -114,9 +171,12 @@ def parse_yaml_bytes(
         raise CacheValidationError(f"UTF-8 decoding failed: {exc}", source=source_label) from exc
 
     try:
-        return yaml.load(text, Loader=_YAML_LOADER)
-    except yaml.YAMLError as exc:
-        raise CacheValidationError(f"YAML parse error: {exc}", source=source_label) from exc
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise CacheValidationError(
+            f"JSON parse error (Format 3 caches must be JSON or zstd-compressed JSON, not YAML): {exc}",
+            source=source_label,
+        ) from exc
 
 
 def load_and_validate_cache_bytes(
@@ -124,10 +184,10 @@ def load_and_validate_cache_bytes(
     validator: SchemaValidator,
     source_label: str,
     *,
-    is_gzip: bool | None = None,
+    is_zstd: bool | None = None,
 ) -> dict[str, Any]:
-    """Parse raw YAML/gzip bytes and strictly validate against V3 cache schema."""
-    parsed = parse_yaml_bytes(raw_bytes, source_label=source_label, is_gzip=is_gzip)
+    """Parse raw JSON/zstd bytes and strictly validate against Format 3 schema."""
+    parsed = parse_json_cache_bytes(raw_bytes, source_label=source_label, is_zstd=is_zstd)
     return validator.validate(parsed, source_label=source_label)
 
 
@@ -135,9 +195,15 @@ def load_and_validate_cache_file(
     path: Path,
     validator: SchemaValidator,
 ) -> dict[str, Any]:
-    """Read a local cache file and strictly validate against V3 cache schema."""
+    """Read a local Format 3 .json or .json.zst cache file and strictly validate against schema."""
     if not path.is_file():
         raise CacheValidationError("File does not exist", source=str(path))
+    lower_name = path.name.lower()
+    if not (lower_name.endswith(".json") or lower_name.endswith(".json.zst")):
+        raise CacheValidationError(
+            f"Unsupported Format 3 cache file extension for '{path.name}'; expected .json or .json.zst",
+            source=str(path),
+        )
     raw_bytes = path.read_bytes()
-    is_gzip = path.suffix == ".gz" or (len(raw_bytes) >= 2 and raw_bytes[:2] == b"\x1f\x8b")
-    return load_and_validate_cache_bytes(raw_bytes, validator, source_label=str(path), is_gzip=is_gzip)
+    is_zstd = lower_name.endswith(".json.zst")
+    return load_and_validate_cache_bytes(raw_bytes, validator, source_label=str(path), is_zstd=is_zstd)

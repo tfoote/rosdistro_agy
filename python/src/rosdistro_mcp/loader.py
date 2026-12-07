@@ -16,8 +16,7 @@ from rosdistro_mcp.config import (
     ACTIVE_ROS2_STATUSES,
     ServerConfig,
     derive_extended_cache_url,
-    infer_distribution_type,
-    infer_python_version,
+    is_format3_json_path,
     resolve_relative_url,
 )
 from rosdistro_mcp.ingestion import DistroData, DistroMetadata, ingest_distro_cache
@@ -30,8 +29,8 @@ from rosdistro_mcp.validation import (
 
 logger = logging.getLogger(__name__)
 
-_EXT_YAML_SUFFIX = "-extended-cache.yaml"
-_EXT_GZ_SUFFIX = "-extended-cache.yaml.gz"
+_EXT_JSON_SUFFIX = "-extended-cache.json"
+_EXT_ZST_SUFFIX = "-extended-cache.json.zst"
 
 
 def utc_now_iso() -> str:
@@ -42,9 +41,9 @@ def utc_now_iso() -> str:
 class CacheTarget:
     distro: str
     location: str  # http(s)://..., file://..., or local filesystem path
-    meta: DistroMetadata
+    meta: DistroMetadata | None
     is_http: bool
-    is_gzip_hint: bool | None = None
+    is_zstd_hint: bool | None = None
 
 
 @dataclass
@@ -84,24 +83,24 @@ def _local_path_from_location(location: str) -> Path:
 
 
 def _discover_cache_dir_targets(config: ServerConfig) -> list[CacheTarget]:
-    """Scan --cache-dir for <distro>-extended-cache.yaml(.gz), preferring .yaml over .yaml.gz."""
+    """Scan --cache-dir ONLY for <distro>-extended-cache.json(.zst), preferring .json over .json.zst."""
     assert config.cache_dir is not None
     cache_dir = config.cache_dir
     if not cache_dir.is_dir():
         raise CacheValidationError(f"Cache directory does not exist: {cache_dir}", source=str(cache_dir))
 
-    discovered: dict[str, tuple[Path, bool]] = {}  # distro -> (path, is_gz)
+    discovered: dict[str, tuple[Path, bool]] = {}  # distro -> (path, is_zst)
     for p in sorted(cache_dir.iterdir()):
         if not p.is_file():
             continue
         name = p.name
-        if name.endswith(_EXT_YAML_SUFFIX):
-            distro = name[: -len(_EXT_YAML_SUFFIX)]
+        if name.endswith(_EXT_JSON_SUFFIX):
+            distro = name[: -len(_EXT_JSON_SUFFIX)]
             if distro:
-                # Prefer uncompressed .yaml over .yaml.gz (contract §1.2)
+                # Prefer uncompressed .json over .json.zst (contract §1.2)
                 discovered[distro] = (p, False)
-        elif name.endswith(_EXT_GZ_SUFFIX):
-            distro = name[: -len(_EXT_GZ_SUFFIX)]
+        elif name.endswith(_EXT_ZST_SUFFIX):
+            distro = name[: -len(_EXT_ZST_SUFFIX)]
             if distro and distro not in discovered:
                 discovered[distro] = (p, True)
 
@@ -119,26 +118,22 @@ def _discover_cache_dir_targets(config: ServerConfig) -> list[CacheTarget]:
 
     if not selected_names:
         raise CacheValidationError(
-            f"No *-extended-cache.yaml(.gz) files found in {cache_dir}",
+            f"No *-extended-cache.json(.zst) files found in {cache_dir}",
             source=str(cache_dir),
         )
 
     targets: list[CacheTarget] = []
     for distro in selected_names:
-        path, is_gz = discovered[distro]
-        meta = DistroMetadata(
-            name=distro,
-            distribution_type=infer_distribution_type(distro),
-            distribution_status="rolling" if distro == "rolling" else None,
-            python_version=infer_python_version(distro),
-        )
+        path, is_zst = discovered[distro]
+        # In standalone --cache-dir mode, pass meta=None so ingestion reads self-describing
+        # top-level metadata from the Format 3 JSON first before falling back to heuristics.
         targets.append(
             CacheTarget(
                 distro=distro,
                 location=str(path),
-                meta=meta,
+                meta=None,
                 is_http=False,
-                is_gzip_hint=is_gz,
+                is_zstd_hint=is_zst,
             )
         )
     return targets
@@ -208,6 +203,11 @@ def _parse_index_targets(
         ext_url = entry.get("extended_distribution_cache")
         if ext_url:
             raw_rel = str(ext_url)
+            if not is_format3_json_path(raw_rel):
+                raise CacheValidationError(
+                    f"Distribution '{distro}' extended_distribution_cache '{raw_rel}' must end in .json or .json.zst",
+                    source=index_url,
+                )
         else:
             dist_cache = entry.get("distribution_cache")
             if not dist_cache:
@@ -218,20 +218,30 @@ def _parse_index_targets(
             raw_rel = derive_extended_cache_url(str(dist_cache))
 
         resolved = resolve_relative_url(index_url, raw_rel)
+        py_raw = entry.get("python_version")
+        py_val: int | None = None
+        if py_raw is not None:
+            try:
+                py_val = int(py_raw)
+            except (TypeError, ValueError):
+                py_val = None
         meta = DistroMetadata(
             name=distro,
-            distribution_type=infer_distribution_type(distro, entry.get("distribution_type")),
+            distribution_type=entry.get("distribution_type"),
             distribution_status=entry.get("distribution_status"),
-            python_version=infer_python_version(distro, entry.get("python_version")),
+            python_version=py_val,
         )
-        is_gz_hint: bool | None = True if urlsplit(resolved).path.endswith(".gz") else None
+        path_lower = urlsplit(resolved).path.lower()
+        is_zstd_hint: bool | None = (
+            True if path_lower.endswith(".json.zst") else (False if path_lower.endswith(".json") else None)
+        )
         targets.append(
             CacheTarget(
                 distro=distro,
                 location=resolved,
                 meta=meta,
                 is_http=_is_http_url(resolved),
-                is_gzip_hint=is_gz_hint,
+                is_zstd_hint=is_zstd_hint,
             )
         )
     return targets
@@ -303,7 +313,7 @@ class CacheSourceLoader:
                     parsed=prev.parsed,
                 )
             assert content is not None
-            parsed = parse_yaml_bytes(content, source_label=index_url, is_gzip=False)
+            parsed = parse_yaml_bytes(content, source_label=index_url)
             if not isinstance(parsed, dict):
                 raise CacheValidationError("Index file must be a YAML mapping", source=index_url)
             return parsed, IndexCacheState(
@@ -324,7 +334,7 @@ class CacheSourceLoader:
         ):
             return prev.parsed, prev
         raw = local_path.read_bytes()
-        parsed = parse_yaml_bytes(raw, source_label=str(local_path), is_gzip=False)
+        parsed = parse_yaml_bytes(raw, source_label=str(local_path))
         if not isinstance(parsed, dict):
             raise CacheValidationError("Index file must be a YAML mapping", source=str(local_path))
         return parsed, IndexCacheState(
@@ -334,12 +344,7 @@ class CacheSourceLoader:
         )
 
     def load_all(self, *, force: bool = False) -> LoadResult:
-        """Load/poll all configured cache sources transactionally.
-
-        On any fetch, parse, or schema validation failure, raises CacheValidationError
-        WITHOUT mutating internal ETag/mtime/entry state so the caller can keep serving
-        the last known-good snapshot and retry cleanly on the next cycle.
-        """
+        """Load/poll all configured cache sources transactionally."""
         loaded_at = utc_now_iso()
         staged_index_state = self._index_state
         staged_entries: dict[str, CachedEntry] = {}
@@ -393,7 +398,7 @@ class CacheSourceLoader:
                         raw_bytes,
                         self.validator,
                         source_label=f"{target.distro} ({target.location})",
-                        is_gzip=target.is_gzip_hint,
+                        is_zstd=target.is_zstd_hint,
                     )
                     distro_data = ingest_distro_cache(
                         target.distro, cache_dict, meta=target.meta, loaded_at=loaded_at
@@ -443,7 +448,7 @@ class CacheSourceLoader:
                         raw_bytes,
                         self.validator,
                         source_label=f"{target.distro} ({local_path})",
-                        is_gzip=target.is_gzip_hint,
+                        is_zstd=target.is_zstd_hint,
                     )
                     distro_data = ingest_distro_cache(
                         target.distro, cache_dict, meta=target.meta, loaded_at=loaded_at
@@ -478,9 +483,14 @@ class CacheSourceLoader:
             for p in self.config.validate_files:
                 if not p.is_file():
                     raise CacheValidationError("File does not exist", source=str(p))
+                if not is_format3_json_path(p.name):
+                    raise CacheValidationError(
+                        f"Unsupported Format 3 cache file '{p.name}'; only .json and .json.zst are accepted",
+                        source=str(p),
+                    )
                 raw = p.read_bytes()
-                is_gz = p.suffix == ".gz" or (len(raw) >= 2 and raw[:2] == b"\x1f\x8b")
-                load_and_validate_cache_bytes(raw, self.validator, source_label=str(p), is_gzip=is_gz)
+                is_zst = p.name.lower().endswith(".json.zst")
+                load_and_validate_cache_bytes(raw, self.validator, source_label=str(p), is_zstd=is_zst)
                 validated.append(str(p))
             return validated
 
@@ -515,7 +525,7 @@ class CacheSourceLoader:
                     raw_bytes,
                     self.validator,
                     source_label=f"{target.distro} ({target.location})",
-                    is_gzip=target.is_gzip_hint,
+                    is_zstd=target.is_zstd_hint,
                 )
                 validated.append(f"{target.distro}: {target.location}")
         return validated

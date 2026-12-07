@@ -1,28 +1,31 @@
 # `rosdistro-mcp` (Python Implementation)
 
-Offline-capable Model Context Protocol (MCP) server for ROS Distro V3 extended caches (`<distro>-extended-cache.yaml(.gz)`), built with Python 3.11+, SQLite FTS5, `catkin_pkg`, `PyYAML` (`CSafeLoader`), `jsonschema` (Draft 2020-12), and the official `mcp` Python SDK (`MCPServer`).
+Offline-capable Model Context Protocol (MCP) server for ROS Distro Format 3 extended caches (`<distro>-extended-cache.json(.zst)`), built with Python 3.11+, SQLite FTS5, `zstandard` (or Python 3.14+ stdlib `compression.zstd`), `catkin_pkg`, `PyYAML` (`CSafeLoader`, used solely for `index-v4.yaml`), `jsonschema` (Draft 2020-12), and the official `mcp` Python SDK (`MCPServer`).
 
 ## Features
 
+- **Format 3 JSON + Zstandard (Clean Break)**: Reads `.json` and `.json.zst` (including `window_log=27` / 128 MiB LDM frames) strictly; rejects legacy Format 3 YAML caches.
 - **100% offline self-contained queries**: Zero live GitHub, GitLab, Bitbucket, PyPI, Debian, or `rosdep` requests at index or query time.
-- **Strict Draft 2020-12 contract validation**: Validates every V3 extended cache against the bundled `rosdistro_cache_3.schema.json` (or `--schema-path`) before indexing. Fails fast on `--validate-only`, `--prebuild`, and initial startup; rejects corrupt caches on live background refresh while continuing to serve the last known-good snapshot and surfacing the error on `GET /readyz`.
-- **SQLite + FTS5 full-text & ROS-aware ranking**: Pre-tokenized `CamelCase`/`snake_case`/`kebab-case` identifier search blended with BM25 and ROS ecosystem quality signals (`released`, `dependants_count`, `stars`, `core_tier`, commit recency, and a `0.35x` deprecation penalty).
-- **Complete MCP surface**: 9 progressive-disclosure Tools, 5 Resources (`ros://distros` + 4 templates), and 2 Prompts.
+- **Strict Draft 2020-12 contract validation**: Validates every Format 3 extended cache against the bundled `rosdistro_cache_3.schema.json` (or `--schema-path`) before indexing. Fails fast on `--validate-only`, `--prebuild`, and initial startup; rejects corrupt caches on live background refresh while continuing to serve the last known-good snapshot and surfacing the error on `GET /readyz`.
+- **Rich Format 3 metadata**: Indexes self-describing distro metadata (`distribution_type`, `distribution_status`, `python_version`), structured `_truncation` line counts, `.msg`/`.srv`/`.action` interface definitions, parsed `launch_summaries`, `plugin_definitions` (`plugin_classes`), and `rosdep_resources` (with OS/version `*` wildcard resolution).
+- **SQLite + FTS5 full-text & ROS-aware ranking**: Pre-tokenized `CamelCase`/`snake_case`/`kebab-case`/`::` identifier search across packages, interfaces, plugins, repos, and system dependencies, blended with BM25 and ROS quality signals (`released`, `dependants_count`, `stars`, `core_tier`, commit recency, and a `0.35x` deprecation penalty), with stateless offset/limit pagination.
+- **Complete MCP surface**: **13 Tools**, **7 Resources** (`ros://distros` + 6 templates), and **3 Prompts**.
 - **Dual transport & zero-downtime hot reload**: Stateless Streamable HTTP (`/mcp`) + `/healthz` + `/readyz` via Starlette/Uvicorn, plus `--transport stdio` with strict stderr-only logging. Supports remote `index-v4.yaml` `ETag`/`Last-Modified` polling, local `--cache-dir` mtime/SHA-256 refresh, and `--prebuild` / `--prebuilt-path` fast startup.
 
 ## Installation
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e .
+.venv/bin/pip install -e ".[dev]"
 ```
 
 ## Usage
 
-### Validate V3 Cache Files Strictly
+### Validate Format 3 Cache Files Strictly
 ```bash
 rosdistro-mcp --validate-only --cache-dir ../shared/fixtures
-rosdistro-mcp --validate-only ../shared/fixtures/rolling-extended-cache.yaml
+rosdistro-mcp --validate-only ../shared/fixtures/rolling-extended-cache.json
+rosdistro-mcp --validate-only ../shared/fixtures/humble-extended-cache.json.zst
 ```
 
 ### Prebuild SQLite FTS5 Index Artifact
@@ -52,7 +55,7 @@ rosdistro-mcp --transport stdio --cache-dir ../shared/fixtures --refresh-interva
 ## Testing
 
 ```bash
-.venv/bin/pytest tests
+.venv/bin/pytest -v tests
 ```
 
 ## Conformance Suite

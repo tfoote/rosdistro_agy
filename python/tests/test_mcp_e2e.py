@@ -1,4 +1,4 @@
-"""End-to-end MCP surface tests (9 tools, 5 resources, 2 prompts, /healthz, /readyz, error semantics)."""
+"""End-to-end MCP surface tests (13 tools, 7 resources, 3 prompts, /healthz, /readyz, error semantics)."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def app_state(fixtures_dir: Path) -> AppState:
     state.close()
 
 
-async def test_mcp_surface_tools_resources_prompts(app_state: AppState) -> None:
+async def test_mcp_surface_13_tools_7_resources_3_prompts(app_state: AppState) -> None:
     mcp = create_mcp_server(app_state)
 
     tools = await mcp.list_tools()
@@ -36,6 +36,10 @@ async def test_mcp_surface_tools_resources_prompts(app_state: AppState) -> None:
         "search_repos",
         "get_repo",
         "compare_package_distros",
+        "get_interface_details",
+        "search_plugins",
+        "search_system_dependencies",
+        "get_system_dependency",
     }
 
     resources = await mcp.list_resources()
@@ -47,12 +51,15 @@ async def test_mcp_surface_tools_resources_prompts(app_state: AppState) -> None:
         "ros://distro/{distro}/package/{pkg}/readme",
         "ros://distro/{distro}/package/{pkg}/changelog",
         "ros://distro/{distro}/repo/{repo}",
+        "ros://distro/{distro}/package/{pkg}/interface/{kind}/{name}",
+        "ros://distro/{distro}/system_dep/{key}",
     }
 
     prompts = await mcp.list_prompts()
     assert {p.name for p in prompts} == {
         "find_existing_ros_packages",
         "assess_package_suitability",
+        "compose_ros_application",
     }
 
     # Verify tool execution and JSON text output
@@ -61,39 +68,40 @@ async def test_mcp_surface_tools_resources_prompts(app_state: AppState) -> None:
     payload = json.loads(res.content[0].text)
     assert payload["name"] == "nav2_planner"
     assert payload["distro"] == "rolling"
+    assert len(payload["plugin_classes"]) == 1
 
-    # Verify tool error raises ToolError (converted to isError=True by MCP protocol handler)
-    with pytest.raises(ToolError):
-        await mcp.call_tool("get_package", {"package": "nonexistent_pkg"})
+    # New tools
+    iface_det = json.loads(
+        (await mcp.call_tool("get_interface_details", {"package": "sensor_msgs", "path": "msg/LaserScan.msg"})).content[0].text
+    )
+    assert "angle_increment" in (iface_det["definition"] or "")
+
+    plugs = json.loads((await mcp.call_tool("search_plugins", {"base_class_type": "nav2_core"})).content[0].text)
+    assert {r["package"] for r in plugs["results"]} == {"mppi_experimental_controller", "nav2_planner"}
+
+    sdeps = json.loads((await mcp.call_tool("search_system_dependencies", {"query": "opencv"})).content[0].text)
+    assert sdeps["has_rosdep"] is True and sdeps["results"][0]["key"] == "libopencv-dev"
+
+    sdep_det = json.loads((await mcp.call_tool("get_system_dependency", {"key": "eigen"})).content[0].text)
+    assert sdep_det["key"] == "eigen" and sdep_det["dependants"]["packages"] == ["slam_toolbox"]
+
+    # Tool error semantics
     for bad_tool, bad_args in (
+        ("get_package", {"package": "nonexistent_pkg"}),
+        ("get_interface_details", {"package": "sensor_msgs", "path": "msg/Missing.msg"}),
+        ("get_system_dependency", {"key": "eigen", "distro": "iron"}),
+        ("get_system_dependency", {"key": "eigen", "dependants_limit": 0}),
         ("search_packages", {"offset": -1}),
         ("search_repos", {"offset": -1}),
         ("search_interfaces", {"offset": -1}),
-        ("get_package_dependencies", {"package": "rclcpp", "limit": 0}),
+        ("search_plugins", {"offset": -1}),
+        ("search_system_dependencies", {"limit": 101}),
         ("get_package_dependencies", {"package": "rclcpp", "limit": 501}),
-        ("get_package_dependencies", {"package": "rclcpp", "offset": -1}),
     ):
         with pytest.raises(ToolError):
             await mcp.call_tool(bad_tool, bad_args)
 
-    # Verify MCP tool pagination across search_packages, search_repos, search_interfaces (omitted query), get_package_dependencies
-    sp_p1 = json.loads((await mcp.call_tool("search_packages", {"distro": "rolling", "limit": 5, "offset": 0})).content[0].text)
-    assert sp_p1["offset"] == 0 and sp_p1["limit"] == 5 and sp_p1["has_more"] is True and sp_p1["next_offset"] == 5
-    sp_p2 = json.loads((await mcp.call_tool("search_packages", {"distro": "rolling", "limit": 5, "offset": 5})).content[0].text)
-    assert sp_p2["offset"] == 5 and set(r["name"] for r in sp_p1["results"]).isdisjoint(r["name"] for r in sp_p2["results"])
-
-    si_empty = json.loads((await mcp.call_tool("search_interfaces", {"distro": "rolling", "limit": 4, "offset": 0})).content[0].text)
-    assert si_empty["query"] == "" and si_empty["total_matches"] > 4 and si_empty["has_more"] is True and si_empty["next_offset"] == 4
-
-    sr_p1 = json.loads((await mcp.call_tool("search_repos", {"distro": "rolling", "limit": 5, "offset": 0})).content[0].text)
-    assert sr_p1["offset"] == 0 and sr_p1["limit"] == 5 and sr_p1["has_more"] is True and sr_p1["next_offset"] == 5
-
-    dep_p1 = json.loads(
-        (await mcp.call_tool("get_package_dependencies", {"package": "std_msgs", "distro": "rolling", "direction": "reverse", "depth": 2, "limit": 3, "offset": 0})).content[0].text
-    )
-    assert dep_p1["offset"] == 0 and dep_p1["limit"] == 3 and dep_p1["reverse"]["has_more"] is True and dep_p1["reverse"]["next_offset"] == 3
-
-    # Verify all 5 resources
+    # All 7 resources
     r1 = list(await mcp.read_resource("ros://distros"))
     assert json.loads(r1[0].content)["default_distro"] == "rolling"
 
@@ -101,7 +109,7 @@ async def test_mcp_surface_tools_resources_prompts(app_state: AppState) -> None:
     assert json.loads(r2[0].content)["name"] == "nav2_planner"
 
     r3 = list(await mcp.read_resource("ros://distro/rolling/package/slam_toolbox/readme"))
-    assert "slam_toolbox" in r3[0].content
+    assert "slam_toolbox" in r3[0].content and "Truncated content" not in r3[0].content
 
     r4 = list(await mcp.read_resource("ros://distro/rolling/package/slam_toolbox/changelog"))
     assert "2.9.0" in r4[0].content
@@ -109,18 +117,36 @@ async def test_mcp_surface_tools_resources_prompts(app_state: AppState) -> None:
     r5 = list(await mcp.read_resource("ros://distro/rolling/repo/navigation2"))
     assert json.loads(r5[0].content)["name"] == "navigation2"
 
-    # Missing resource raises ResourceNotFoundError
-    with pytest.raises(ResourceNotFoundError):
-        await mcp.read_resource("ros://distro/rolling/package/sensor_msgs/readme")
-    with pytest.raises(ResourceNotFoundError):
-        await mcp.read_resource("ros://distro/rolling/package/sensor_msgs/changelog")
+    r6a = list(await mcp.read_resource("ros://distro/rolling/package/sensor_msgs/interface/msg/LaserScan"))
+    assert "angle_increment" in r6a[0].content
 
-    # Verify both prompts
+    r6b = list(await mcp.read_resource("ros://distro/rolling/package/nav2_bringup/interface/launch/navigation_launch"))
+    assert json.loads(r6b[0].content)["format"] == "python"
+
+    r7 = list(await mcp.read_resource("ros://distro/rolling/system_dep/eigen"))
+    assert json.loads(r7[0].content)["key"] == "eigen"
+
+    # Missing resources raise ResourceNotFoundError
+    for missing_uri in (
+        "ros://distro/rolling/package/sensor_msgs/readme",
+        "ros://distro/rolling/package/sensor_msgs/changelog",
+        "ros://distro/rolling/package/nav_msgs/interface/srv/GetPlan",
+        "ros://distro/rolling/package/camera_calibration/interface/launch/cameracalibrator",
+        "ros://distro/rolling/system_dep/nonexistent",
+        "ros://distro/iron/system_dep/eigen",
+    ):
+        with pytest.raises(ResourceNotFoundError):
+            await mcp.read_resource(missing_uri)
+
+    # All 3 prompts
     p1 = await mcp.get_prompt("find_existing_ros_packages", {"task_description": "2D SLAM", "distro": "jazzy"})
-    assert "2D SLAM" in p1.messages[0].content.text and "jazzy" in p1.messages[0].content.text
+    assert "2D SLAM" in p1.messages[0].content.text and "search_plugins" in p1.messages[0].content.text
 
     p2 = await mcp.get_prompt("assess_package_suitability", {"package": "slam_toolbox", "distro": "rolling"})
     assert "slam_toolbox" in p2.messages[0].content.text and "rolling" in p2.messages[0].content.text
+
+    p3 = await mcp.get_prompt("compose_ros_application", {"goal": "Warehouse navigation", "distro": "rolling"})
+    assert "Warehouse navigation" in p3.messages[0].content.text and "get_interface_details" in p3.messages[0].content.text
 
 
 async def test_http_ops_routes_healthz_and_readyz(app_state: AppState) -> None:

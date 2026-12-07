@@ -62,6 +62,26 @@ class InterfaceScoreFeatures:
     raw_bm25: float
 
 
+@dataclass(frozen=True)
+class PluginScoreFeatures:
+    name: str
+    plugin_type: str
+    base_class_type: str
+    package: str
+    released: bool
+    is_deprecated: bool
+    dependants_count: int
+    stars: int | None
+    raw_bm25: float
+
+
+@dataclass(frozen=True)
+class RosdepScoreFeatures:
+    key: str
+    dependants_count: int
+    raw_bm25: float
+
+
 class SearchScorer(Protocol):
     """Pluggable scorer protocol (supports future hybrid BM25 + local embedding RRF)."""
 
@@ -82,6 +102,18 @@ class SearchScorer(Protocol):
     def score_interface(
         self,
         features: InterfaceScoreFeatures,
+        query: str,
+    ) -> float: ...
+
+    def score_plugin(
+        self,
+        features: PluginScoreFeatures,
+        query: str,
+    ) -> float: ...
+
+    def score_rosdep(
+        self,
+        features: RosdepScoreFeatures,
         query: str,
     ) -> float: ...
 
@@ -106,6 +138,7 @@ class SearchBackend(Protocol):
         has_srvs: bool | None = None,
         has_actions: bool | None = None,
         has_launch: bool | None = None,
+        has_plugins: bool | None = None,
         exclude_deprecated: bool = False,
         limit: int = 10,
         offset: int = 0,
@@ -140,8 +173,16 @@ class SearchBackend(Protocol):
         distro: str | None = None,
         *,
         kind: str | None = None,
+        include_content: bool = False,
         limit: int = 20,
         offset: int = 0,
+    ) -> dict[str, Any]: ...
+
+    def get_interface_details(
+        self,
+        package: str,
+        path: str,
+        distro: str | None = None,
     ) -> dict[str, Any]: ...
 
     def search_repos(
@@ -159,6 +200,41 @@ class SearchBackend(Protocol):
     def get_repo(self, repo: str, distro: str | None = None) -> dict[str, Any]: ...
 
     def compare_package_distros(self, package: str) -> dict[str, Any]: ...
+
+    def search_plugins(
+        self,
+        *,
+        query: str = "",
+        base_class_type: str | None = None,
+        package: str | None = None,
+        distro: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]: ...
+
+    def search_system_dependencies(
+        self,
+        *,
+        query: str = "",
+        os_name: str | None = None,
+        os_version: str | None = None,
+        installer: str | None = None,
+        used_only: bool = False,
+        distro: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]: ...
+
+    def get_system_dependency(
+        self,
+        key: str,
+        *,
+        os_name: str | None = None,
+        os_version: str | None = None,
+        distro: str | None = None,
+        dependants_limit: int = 100,
+        dependants_offset: int = 0,
+    ) -> dict[str, Any]: ...
 
 
 class RosQualityScorer:
@@ -272,4 +348,57 @@ class RosQualityScorer:
         score = (bm25_pos + exact_boost) * (1.0 + 0.08 * quality) + 0.1 * quality
         if features.is_deprecated:
             score *= self.DEPRECATED_MULTIPLIER
+        return round(score, 4)
+
+    def score_plugin(
+        self,
+        features: PluginScoreFeatures,
+        query: str,
+    ) -> float:
+        quality = (
+            (1.2 if features.released else 0.0)
+            + 0.5 * math.log1p(max(0, features.dependants_count))
+            + 0.4 * math.log1p(max(0, features.stars or 0))
+        )
+        q_clean = query.strip().lower()
+        if not q_clean:
+            score = quality
+            if features.is_deprecated:
+                score *= self.DEPRECATED_MULTIPLIER
+            return round(score, 4)
+
+        bm25_pos = max(0.0, -features.raw_bm25)
+        name_lower = features.name.lower()
+        type_lower = features.plugin_type.lower()
+        base_lower = features.base_class_type.lower()
+
+        exact_boost = 0.0
+        if q_clean in (name_lower, type_lower, base_lower):
+            exact_boost = 10.0
+        elif q_clean in name_lower or q_clean in type_lower or q_clean in base_lower:
+            exact_boost = 5.0
+
+        score = (bm25_pos + exact_boost) * (1.0 + 0.08 * quality) + 0.1 * quality
+        if features.is_deprecated:
+            score *= self.DEPRECATED_MULTIPLIER
+        return round(score, 4)
+
+    def score_rosdep(
+        self,
+        features: RosdepScoreFeatures,
+        query: str,
+    ) -> float:
+        dep_quality = math.log1p(max(0, features.dependants_count))
+        q_clean = query.strip().lower()
+        if not q_clean:
+            return round(float(features.dependants_count) + 0.0, 4)
+
+        bm25_pos = max(0.0, -features.raw_bm25)
+        key_lower = features.key.lower()
+        exact_boost = 0.0
+        if q_clean == key_lower:
+            exact_boost = 12.0
+        elif q_clean in key_lower:
+            exact_boost = 5.0
+        score = (bm25_pos + exact_boost) * (1.0 + 0.1 * dep_quality) + 0.2 * dep_quality
         return round(score, 4)
