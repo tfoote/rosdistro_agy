@@ -16,17 +16,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from rosdistro_mcp import __version__
+from rosdistro_mcp.config import configure_stderr_logging
 from rosdistro_mcp.state import AppState
 from rosdistro_mcp.storage import QueryError
 
 logger = logging.getLogger(__name__)
-
-
-def configure_stderr_logging(level: int = logging.INFO) -> None:
-    """Force all Python logging strictly to stderr (required for stdio stdout hygiene)."""
-    handler = logging.StreamHandler(stream=sys.stderr)
-    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
-    logging.basicConfig(level=level, handlers=[handler], force=True)
 
 
 def _json_text(payload: dict[str, Any]) -> str:

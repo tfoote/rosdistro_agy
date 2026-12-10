@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
+import sys
 from typing import Sequence
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -36,6 +38,21 @@ KNOWN_ROS1_DISTROS: frozenset[str] = frozenset(
         "noetic",
     }
 )
+
+
+@dataclass(frozen=True)
+class DistroMetadata:
+    name: str
+    distribution_type: str | None = None
+    distribution_status: str | None = None
+    python_version: int | None = None
+
+
+def configure_stderr_logging(level: int = logging.INFO) -> None:
+    """Force all Python logging strictly to stderr (required for stdio stdout hygiene)."""
+    handler = logging.StreamHandler(stream=sys.stderr)
+    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logging.basicConfig(level=level, handlers=[handler], force=True)
 
 
 @dataclass(frozen=True)

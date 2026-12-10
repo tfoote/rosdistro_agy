@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 from catkin_pkg.package import InvalidPackage, parse_package_string
 
-from rosdistro_mcp.config import infer_distribution_type, infer_python_version
+from rosdistro_mcp.config import DistroMetadata, infer_distribution_type, infer_python_version
 from rosdistro_mcp.urls import (
     infer_doc_filename,
     make_file_urls,
@@ -36,14 +36,6 @@ CORE_TIERS: tuple[str, ...] = (
     "desktop",
     "desktop_full",
 )
-
-
-@dataclass(frozen=True)
-class DistroMetadata:
-    name: str
-    distribution_type: str | None = None
-    distribution_status: str | None = None
-    python_version: int | None = None
 
 
 @dataclass

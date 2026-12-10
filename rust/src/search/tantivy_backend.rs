@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use tantivy::collector::TopDocs;
 use tantivy::directory::MmapDirectory;
+use tantivy::merge_policy::NoMergePolicy;
 use tantivy::query::{BooleanQuery, BoostQuery, DisjunctionMaxQuery, Occur, Query, TermQuery};
 use tantivy::schema::{FAST, Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions};
 use tantivy::{Index, IndexReader, ReloadPolicy, TantivyDocument, Term};
@@ -95,12 +96,24 @@ pub struct TantivySearchBackend {
     distros: BTreeMap<String, DistroTantivyIndexes>,
 }
 
+/// Max concurrent distro builds so multi-distro cold/prebuild scales across cores
+/// while bounding peak Tantivy writer arena memory (<= 4 * 15 MB = 60 MB).
+const MAX_PARALLEL_DISTRO_BUILDS: usize = 4;
+
+fn effective_distro_workers(num_distros: usize) -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    num_distros.min(cpus).clamp(1, MAX_PARALLEL_DISTRO_BUILDS)
+}
+
 impl TantivySearchBackend {
-    /// Build in-RAM Tantivy indexes sequentially (keeping peak writer memory at ~15 MB).
+    /// Build in-RAM Tantivy indexes sequentially (keeping peak writer memory at ~15 MB
+    /// and avoiding extra retained per-thread allocator arenas in long-lived server processes).
     pub fn build_in_ram(snapshot: &CatalogSnapshot) -> Result<Self> {
         let mut distros = BTreeMap::new();
         for (name, catalog) in &snapshot.distros {
-            let idxs = build_distro_indexes(catalog, None)
+            let idxs = build_distro_indexes(catalog)
                 .with_context(|| format!("failed to build in-RAM Tantivy indexes for '{name}'"))?;
             distros.insert(name.clone(), idxs);
         }
@@ -108,12 +121,50 @@ impl TantivySearchBackend {
     }
 
     /// Build mmap-backed Tantivy indexes on disk inside `tantivy_root/<distro>/{packages,interfaces,repos,plugins,rosdeps}`
-    /// for `--prebuild` artifacts.
+    /// for `--prebuild` artifacts (parallel across distros; skips opening unused IndexReaders).
     pub fn build_on_disk(snapshot: &CatalogSnapshot, tantivy_root: &Path) -> Result<()> {
-        for (name, catalog) in &snapshot.distros {
-            let distro_dir = tantivy_root.join(name);
-            let _ = build_distro_indexes(catalog, Some(&distro_dir))
-                .with_context(|| format!("failed to build on-disk Tantivy indexes for '{name}'"))?;
+        let entries: Vec<(&String, &DistroCatalog)> = snapshot.distros.iter().collect();
+        let workers = effective_distro_workers(entries.len());
+        if workers <= 1 {
+            for (name, catalog) in entries {
+                let distro_dir = tantivy_root.join(name);
+                let _ = write_distro_indexes(catalog, Some(&distro_dir)).with_context(|| {
+                    format!("failed to build on-disk Tantivy indexes for '{name}'")
+                })?;
+            }
+            return Ok(());
+        }
+
+        for chunk in entries.chunks(workers) {
+            let chunk_results: Vec<Result<()>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|(name, catalog)| {
+                        let name_owned = (*name).clone();
+                        let distro_dir = tantivy_root.join(&name_owned);
+                        scope.spawn(move || {
+                            let _ = write_distro_indexes(catalog, Some(&distro_dir)).with_context(
+                                || {
+                                    format!(
+                                        "failed to build on-disk Tantivy indexes for '{name_owned}'"
+                                    )
+                                },
+                            )?;
+                            Ok(())
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("Tantivy builder panicked")))
+                    })
+                    .collect()
+            });
+            for res in chunk_results {
+                res?;
+            }
         }
         Ok(())
     }
@@ -362,10 +413,64 @@ fn extract_launch_summary_text(summary_json: &str) -> String {
     buf
 }
 
-fn build_distro_indexes(
+struct BuiltDistroIndexes {
+    pkg_index: Index,
+    pkg_fields: PackageIndexFields,
+    iface_index: Index,
+    iface_fields: InterfaceIndexFields,
+    repo_index: Index,
+    repo_fields: RepoIndexFields,
+    plugin_index: Index,
+    plugin_fields: PluginIndexFields,
+    rosdep_index: Index,
+    rosdep_fields: RosdepIndexFields,
+}
+
+fn build_distro_indexes(catalog: &DistroCatalog) -> Result<DistroTantivyIndexes> {
+    let built = write_distro_indexes(catalog, None)?;
+    let pkg_reader = built
+        .pkg_index
+        .reader_builder()
+        .reload_policy(ReloadPolicy::Manual)
+        .try_into()?;
+    let iface_reader = built
+        .iface_index
+        .reader_builder()
+        .reload_policy(ReloadPolicy::Manual)
+        .try_into()?;
+    let repo_reader = built
+        .repo_index
+        .reader_builder()
+        .reload_policy(ReloadPolicy::Manual)
+        .try_into()?;
+    let plugin_reader = built
+        .plugin_index
+        .reader_builder()
+        .reload_policy(ReloadPolicy::Manual)
+        .try_into()?;
+    let rosdep_reader = built
+        .rosdep_index
+        .reader_builder()
+        .reload_policy(ReloadPolicy::Manual)
+        .try_into()?;
+    Ok(DistroTantivyIndexes {
+        pkg_reader,
+        pkg_fields: built.pkg_fields,
+        iface_reader,
+        iface_fields: built.iface_fields,
+        repo_reader,
+        repo_fields: built.repo_fields,
+        plugin_reader,
+        plugin_fields: built.plugin_fields,
+        rosdep_reader,
+        rosdep_fields: built.rosdep_fields,
+    })
+}
+
+fn write_distro_indexes(
     catalog: &DistroCatalog,
     disk_dir: Option<&Path>,
-) -> Result<DistroTantivyIndexes> {
+) -> Result<BuiltDistroIndexes> {
     // Pre-group interface content text by package index for package BM25 enrichment
     let mut pkg_iface_content: Vec<String> = vec![String::new(); catalog.packages.len()];
     let mut iface_content_texts: Vec<String> = Vec::with_capacity(catalog.interfaces.len());
@@ -392,6 +497,7 @@ fn build_distro_indexes(
     let pkg_index = create_index(pkg_schema, pkg_dir.as_deref())?;
     {
         let mut writer = pkg_index.writer_with_num_threads(1, WRITER_ARENA_BYTES)?;
+        writer.set_merge_policy(Box::new(NoMergePolicy));
         for (i, pkg) in catalog.packages.iter().enumerate() {
             let mut doc = TantivyDocument::new();
             doc.add_u64(pkg_idx_field, i as u64);
@@ -469,10 +575,6 @@ fn build_distro_indexes(
         }
         writer.commit()?;
     }
-    let pkg_reader = pkg_index
-        .reader_builder()
-        .reload_policy(ReloadPolicy::Manual)
-        .try_into()?;
 
     // 2. Interfaces index
     let (iface_schema, iface_idx_field, iface_fields) = build_interface_schema();
@@ -480,6 +582,7 @@ fn build_distro_indexes(
     let iface_index = create_index(iface_schema, iface_dir.as_deref())?;
     {
         let mut writer = iface_index.writer_with_num_threads(1, WRITER_ARENA_BYTES)?;
+        writer.set_merge_policy(Box::new(NoMergePolicy));
         for (i, iface) in catalog.interfaces.iter().enumerate() {
             let mut doc = TantivyDocument::new();
             doc.add_u64(iface_idx_field, i as u64);
@@ -496,10 +599,6 @@ fn build_distro_indexes(
         }
         writer.commit()?;
     }
-    let iface_reader = iface_index
-        .reader_builder()
-        .reload_policy(ReloadPolicy::Manual)
-        .try_into()?;
 
     // 3. Repos index
     let (repo_schema, repo_idx_field, repo_fields) = build_repo_schema();
@@ -507,6 +606,7 @@ fn build_distro_indexes(
     let repo_index = create_index(repo_schema, repo_dir.as_deref())?;
     {
         let mut writer = repo_index.writer_with_num_threads(1, WRITER_ARENA_BYTES)?;
+        writer.set_merge_policy(Box::new(NoMergePolicy));
         for (i, repo) in catalog.repos.iter().enumerate() {
             let mut doc = TantivyDocument::new();
             doc.add_u64(repo_idx_field, i as u64);
@@ -528,10 +628,6 @@ fn build_distro_indexes(
         }
         writer.commit()?;
     }
-    let repo_reader = repo_index
-        .reader_builder()
-        .reload_policy(ReloadPolicy::Manual)
-        .try_into()?;
 
     // 4. Plugins index
     let (plugin_schema, plugin_idx_field, plugin_fields) = build_plugin_schema();
@@ -539,6 +635,7 @@ fn build_distro_indexes(
     let plugin_index = create_index(plugin_schema, plugin_dir.as_deref())?;
     {
         let mut writer = plugin_index.writer_with_num_threads(1, WRITER_ARENA_BYTES)?;
+        writer.set_merge_policy(Box::new(NoMergePolicy));
         for (i, pc) in catalog.plugin_classes.iter().enumerate() {
             let mut doc = TantivyDocument::new();
             doc.add_u64(plugin_idx_field, i as u64);
@@ -558,10 +655,6 @@ fn build_distro_indexes(
         }
         writer.commit()?;
     }
-    let plugin_reader = plugin_index
-        .reader_builder()
-        .reload_policy(ReloadPolicy::Manual)
-        .try_into()?;
 
     // 5. Rosdep system dependencies index
     let (rosdep_schema, rosdep_idx_field, rosdep_fields) = build_rosdep_schema();
@@ -569,6 +662,7 @@ fn build_distro_indexes(
     let rosdep_index = create_index(rosdep_schema, rosdep_dir.as_deref())?;
     {
         let mut writer = rosdep_index.writer_with_num_threads(1, WRITER_ARENA_BYTES)?;
+        writer.set_merge_policy(Box::new(NoMergePolicy));
         for (i, rec) in catalog.rosdeps.iter().enumerate() {
             let mut doc = TantivyDocument::new();
             doc.add_u64(rosdep_idx_field, i as u64);
@@ -590,21 +684,17 @@ fn build_distro_indexes(
         }
         writer.commit()?;
     }
-    let rosdep_reader = rosdep_index
-        .reader_builder()
-        .reload_policy(ReloadPolicy::Manual)
-        .try_into()?;
 
-    Ok(DistroTantivyIndexes {
-        pkg_reader,
+    Ok(BuiltDistroIndexes {
+        pkg_index,
         pkg_fields,
-        iface_reader,
+        iface_index,
         iface_fields,
-        repo_reader,
+        repo_index,
         repo_fields,
-        plugin_reader,
+        plugin_index,
         plugin_fields,
-        rosdep_reader,
+        rosdep_index,
         rosdep_fields,
     })
 }

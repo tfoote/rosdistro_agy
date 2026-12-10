@@ -8,16 +8,12 @@ import logging
 import os
 from pathlib import Path
 import sys
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
-import uvicorn
+from rosdistro_mcp.config import ServerConfig, configure_stderr_logging
 
-from rosdistro_mcp.config import ServerConfig
-from rosdistro_mcp.loader import CacheSourceLoader
-from rosdistro_mcp.server import configure_stderr_logging, create_mcp_server, create_starlette_app
-from rosdistro_mcp.state import AppState
-from rosdistro_mcp.storage import compile_sqlite_index
-from rosdistro_mcp.validation import CacheValidationError, SchemaValidator
+if TYPE_CHECKING:
+    from rosdistro_mcp.state import AppState
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +117,9 @@ def parse_args(argv: Sequence[str] | None = None) -> ServerConfig:
 
 
 def _run_validate_only(config: ServerConfig) -> int:
+    from rosdistro_mcp.loader import CacheSourceLoader
+    from rosdistro_mcp.validation import CacheValidationError, SchemaValidator
+
     try:
         validator = SchemaValidator(config.schema_path)
         loader = CacheSourceLoader(config, validator)
@@ -134,6 +133,10 @@ def _run_validate_only(config: ServerConfig) -> int:
 
 
 def _run_prebuild(config: ServerConfig) -> int:
+    from rosdistro_mcp.loader import CacheSourceLoader
+    from rosdistro_mcp.storage import compile_sqlite_index
+    from rosdistro_mcp.validation import CacheValidationError, SchemaValidator
+
     target = config.prebuilt_path or Path("./prebuilt")
     try:
         validator = SchemaValidator(config.schema_path)
@@ -151,6 +154,8 @@ def _run_prebuild(config: ServerConfig) -> int:
 
 
 async def _run_stdio(state: AppState) -> None:
+    from rosdistro_mcp.server import create_mcp_server
+
     mcp = create_mcp_server(state)
     await state.start_background_refresh()
     try:
@@ -161,6 +166,10 @@ async def _run_stdio(state: AppState) -> None:
 
 
 def _run_http(state: AppState) -> None:
+    import uvicorn
+
+    from rosdistro_mcp.server import create_starlette_app
+
     app = create_starlette_app(state)
     uv_config = uvicorn.Config(
         app,
@@ -182,6 +191,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if config.prebuild:
         return _run_prebuild(config)
+
+    from rosdistro_mcp.state import AppState
+    from rosdistro_mcp.validation import CacheValidationError
 
     state = AppState(config)
     try:

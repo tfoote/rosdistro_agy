@@ -81,13 +81,66 @@ def load_schema_dict(schema_path: Path | None = None) -> dict[str, Any]:
     return schema
 
 
+def _is_non_null_type_schema(branch: Any, defs: dict[str, Any]) -> bool:
+    """Return True iff `branch` provably matches only non-null JSON values."""
+    if not isinstance(branch, dict):
+        return False
+    target = branch
+    ref = branch.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/$defs/") and len(branch) == 1:
+        def_name = ref[len("#/$defs/") :]
+        resolved = defs.get(def_name)
+        if not isinstance(resolved, dict):
+            return False
+        target = resolved
+    t = target.get("type")
+    if isinstance(t, str):
+        return t != "null"
+    if isinstance(t, list) and t:
+        return all(isinstance(x, str) and x != "null" for x in t)
+    return False
+
+
+def _optimize_disjoint_nullable_oneof(schema: dict[str, Any]) -> dict[str, Any]:
+    """Rewrite provably disjoint `oneOf: [<non-null>, {"type": "null"}]` to `anyOf`.
+
+    Under Draft 2020-12, `oneOf` forbids short-circuiting so `jsonschema` evaluates
+    both branches on every nullable repository/package object. When the two branches
+    are mutually disjoint (a concrete non-null type vs. null), `anyOf` has identical
+    validation semantics while short-circuiting on the first match (non-null first).
+    """
+    defs = schema.get("$defs")
+    defs_map = defs if isinstance(defs, dict) else {}
+
+    def _rewrite(node: Any) -> Any:
+        if isinstance(node, dict):
+            out: dict[str, Any] = {}
+            for k, v in node.items():
+                if k == "oneOf" and isinstance(v, list) and len(v) == 2:
+                    b0, b1 = v[0], v[1]
+                    if b1 == {"type": "null"} and _is_non_null_type_schema(b0, defs_map):
+                        out["anyOf"] = [_rewrite(b0), _rewrite(b1)]
+                        continue
+                    if b0 == {"type": "null"} and _is_non_null_type_schema(b1, defs_map):
+                        out["anyOf"] = [_rewrite(b1), _rewrite(b0)]
+                        continue
+                out[k] = _rewrite(v)
+            return out
+        if isinstance(node, list):
+            return [_rewrite(item) for item in node]
+        return node
+
+    return _rewrite(schema)
+
+
 class SchemaValidator:
     """Reusable compiled JSON Schema Draft 2020-12 validator."""
 
     def __init__(self, schema_path: Path | None = None) -> None:
         self.schema_path = schema_path
         self.schema = load_schema_dict(schema_path)
-        self._validator = Draft202012Validator(self.schema)
+        optimized_schema = _optimize_disjoint_nullable_oneof(self.schema)
+        self._validator = Draft202012Validator(optimized_schema)
 
     def validate(self, payload: Any, source_label: str = "<cache>") -> dict[str, Any]:
         """Strictly validate a parsed Format 3 cache object or raise CacheValidationError."""

@@ -1,4 +1,4 @@
-use std::io::BufReader;
+use std::io::Read;
 
 use anyhow::{Context, Result, bail};
 use flate2::read::MultiGzDecoder;
@@ -49,12 +49,13 @@ pub fn parse_format3_cache_bytes(raw: &[u8], label: &str) -> Result<Value> {
         .ends_with(".json.gz");
 
     let value: Value = if is_gzip || ext_gz {
-        let decoder = MultiGzDecoder::new(raw);
-        let reader = BufReader::new(decoder);
-        serde_json::from_reader(reader).with_context(|| {
-            format!(
-                "failed to decompress or parse gzip JSON Format 3 cache for {label} (expected UTF-8 JSON)"
-            )
+        let mut decoder = MultiGzDecoder::new(raw);
+        let mut decompressed = Vec::with_capacity(raw.len().saturating_mul(8).max(64 * 1024));
+        decoder.read_to_end(&mut decompressed).with_context(|| {
+            format!("failed to decompress gzip Format 3 cache for {label} (expected RFC 1952 gzip)")
+        })?;
+        serde_json::from_slice(&decompressed).with_context(|| {
+            format!("failed to parse gzip JSON Format 3 cache for {label} (expected UTF-8 JSON)")
         })?
     } else {
         serde_json::from_slice(raw).with_context(|| {

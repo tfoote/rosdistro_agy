@@ -7,25 +7,27 @@ from datetime import datetime, timezone
 import hashlib
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
-
-import httpx
 
 from rosdistro_mcp.config import (
     ACTIVE_ROS2_STATUSES,
+    DistroMetadata,
     ServerConfig,
     derive_extended_cache_url,
     is_format3_json_path,
     resolve_relative_url,
 )
-from rosdistro_mcp.ingestion import DistroData, DistroMetadata, ingest_distro_cache
 from rosdistro_mcp.validation import (
     CacheValidationError,
     SchemaValidator,
     load_and_validate_cache_bytes,
     parse_yaml_bytes,
 )
+
+if TYPE_CHECKING:
+    import httpx
+    from rosdistro_mcp.ingestion import DistroData
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +258,29 @@ def _parse_index_targets(
     return targets
 
 
+class _LazyHttpClient:
+    """Defer importing and instantiating `httpx.Client` until an HTTP URL is actually fetched."""
+
+    def __init__(self, timeout: float) -> None:
+        self._timeout = timeout
+        self._client: httpx.Client | None = None
+
+    def get_client(self) -> httpx.Client:
+        if self._client is None:
+            import httpx
+
+            self._client = httpx.Client(timeout=self._timeout)
+        return self._client
+
+    def __enter__(self) -> _LazyHttpClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+
+
 class CacheSourceLoader:
     """Transactional cache source loader with ETag/Last-Modified and mtime/SHA-256 change detection."""
 
@@ -275,20 +300,22 @@ class CacheSourceLoader:
 
     def _fetch_http(
         self,
-        client: httpx.Client,
+        http_pool: _LazyHttpClient,
         url: str,
         *,
         etag: str | None = None,
         last_modified: str | None = None,
     ) -> tuple[bool, bytes | None, str | None, str | None]:
         """Return (not_modified, content_bytes, new_etag, new_last_modified)."""
+        import httpx
+
         headers: dict[str, str] = {}
         if etag:
             headers["If-None-Match"] = etag
         if last_modified:
             headers["If-Modified-Since"] = last_modified
         try:
-            resp = client.get(url, headers=headers, follow_redirects=True)
+            resp = http_pool.get_client().get(url, headers=headers, follow_redirects=True)
         except httpx.HTTPError as exc:
             raise CacheValidationError(f"HTTP fetch failed: {exc}", source=url) from exc
 
@@ -303,14 +330,14 @@ class CacheSourceLoader:
     def _load_index(
         self,
         index_url: str,
-        client: httpx.Client,
+        http_pool: _LazyHttpClient,
         *,
         force: bool,
     ) -> tuple[dict[str, Any], IndexCacheState]:
         prev = self._index_state
         if _is_http_url(index_url):
             not_mod, content, new_etag, new_lm = self._fetch_http(
-                client,
+                http_pool,
                 index_url,
                 etag=None if force else prev.etag,
                 last_modified=None if force else prev.last_modified,
@@ -354,11 +381,13 @@ class CacheSourceLoader:
 
     def load_all(self, *, force: bool = False) -> LoadResult:
         """Load/poll all configured cache sources transactionally."""
+        from rosdistro_mcp.ingestion import ingest_distro_cache
+
         loaded_at = utc_now_iso()
         staged_index_state = self._index_state
         staged_entries: dict[str, CachedEntry] = {}
 
-        with httpx.Client(timeout=self.http_timeout) as client:
+        with _LazyHttpClient(timeout=self.http_timeout) as client:
             if self.config.index_url is not None or (
                 self.config.cache_dir is None and self.config.effective_index_url is not None
             ):
@@ -503,7 +532,7 @@ class CacheSourceLoader:
                 validated.append(str(p))
             return validated
 
-        with httpx.Client(timeout=self.http_timeout) as client:
+        with _LazyHttpClient(timeout=self.http_timeout) as client:
             if self.config.index_url is not None or (
                 self.config.cache_dir is None and self.config.effective_index_url is not None
             ):

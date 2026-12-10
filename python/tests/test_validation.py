@@ -103,3 +103,33 @@ def test_cli_validate_only_positional_and_dir(fixtures_dir: Path, tmp_path: Path
     assert rc_zst != 0
     captured3 = capsys.readouterr()
     assert captured3.err.strip()
+
+
+def test_optimize_disjoint_nullable_oneof() -> None:
+    from rosdistro_mcp.validation import _optimize_disjoint_nullable_oneof
+
+    validator = SchemaValidator()
+    # Original bundled schema stays untouched
+    assert "oneOf" in validator.schema["$defs"]["repository_entry"]["properties"]["metadata"]
+    optimized = _optimize_disjoint_nullable_oneof(validator.schema)
+    meta_prop = optimized["$defs"]["repository_entry"]["properties"]["metadata"]
+    assert "oneOf" not in meta_prop
+    assert meta_prop["anyOf"] == [{"$ref": "#/$defs/repository_metadata"}, {"type": "null"}]
+
+    # Null-first disjoint oneOf is normalized to non-null first
+    sample = {
+        "$defs": {
+            "obj": {"type": "object"},
+            "untyped": {"required": ["x"]},
+        },
+        "properties": {
+            "nullable_obj": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/obj"}]},
+            "ambiguous_untyped": {"oneOf": [{"$ref": "#/$defs/untyped"}, {"type": "null"}]},
+            "overlapping": {"oneOf": [{"type": "object"}, {"required": ["a"]}]},
+        },
+    }
+    res = _optimize_disjoint_nullable_oneof(sample)
+    assert res["properties"]["nullable_obj"] == {"anyOf": [{"$ref": "#/$defs/obj"}, {"type": "null"}]}
+    # Untyped or overlapping oneOf clauses must NOT be rewritten
+    assert "oneOf" in res["properties"]["ambiguous_untyped"]
+    assert "oneOf" in res["properties"]["overlapping"]
