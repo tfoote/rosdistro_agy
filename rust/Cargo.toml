@@ -20,6 +20,7 @@ arc-swap = "1.9"
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive", "env"] }
+flate2 = "1.1"
 hex = "0.4"
 jsonschema = { version = "0.64", default-features = false }
 postcard = { version = "1.2", features = ["use-std"] }

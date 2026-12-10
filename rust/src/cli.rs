@@ -30,7 +30,7 @@ pub struct Cli {
     #[arg(long, env = "ROSDISTRO_MCP_PORT", default_value_t = 8000)]
     pub port: u16,
 
-    /// Local directory containing `<distro>-extended-cache.json` and/or `.json.zst` files
+    /// Local directory containing `<distro>-extended-cache.json` and/or `.json.gz` files
     #[arg(long)]
     pub cache_dir: Option<PathBuf>,
 

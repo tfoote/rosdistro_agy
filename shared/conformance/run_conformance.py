@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Black-box MCP conformance suite for ROS Distro Format 3 JSON+zstd MCP servers.
+"""Black-box MCP conformance suite for ROS Distro Format 3 JSON+gzip colocated MCP servers.
 
 Validates any server binary/command (Python, Rust, etc.) purely via its CLI,
 HTTP ops endpoints (/healthz, /readyz), Streamable HTTP (/mcp), and stdio transport
@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import deque
+import gzip
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -29,11 +30,9 @@ from mcp import MCPError
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
-import zstandard
 
 DEFAULT_FIXTURES_DIR = Path(__file__).resolve().parent.parent / "fixtures"
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parent.parent / "rosdistro_cache_3.schema.json"
-ZSTD_WINDOW_LOG = 27
 
 REQUIRED_TOOLS = {
     "list_distros",
@@ -77,16 +76,12 @@ DEP_ROLES = (
 )
 
 
-def compress_zstd(data_bytes: bytes) -> bytes:
-    params = zstandard.ZstdCompressionParameters.from_level(
-        3, enable_ldm=True, window_log=ZSTD_WINDOW_LOG
-    )
-    return zstandard.ZstdCompressor(compression_params=params).compress(data_bytes)
+def compress_gzip(data_bytes: bytes) -> bytes:
+    return gzip.compress(data_bytes, compresslevel=9, mtime=0)
 
 
-def decompress_zstd(data_bytes: bytes) -> bytes:
-    with zstandard.ZstdDecompressor().stream_reader(data_bytes) as reader:
-        return reader.read()
+def decompress_gzip(data_bytes: bytes) -> bytes:
+    return gzip.decompress(data_bytes)
 
 
 def pick_free_port() -> int:
@@ -370,7 +365,7 @@ class MockDistroHttpServer:
 
 
 def suite_validate_only(server_cmd: str, fixtures_dir: Path, schema_path: Path) -> None:
-    # 1. Valid local cache-dir (.json and .json.zst)
+    # 1. Valid local cache-dir (.json and .json.gz)
     cmd = build_server_cmd(
         server_cmd,
         validate_only=True,
@@ -391,8 +386,8 @@ def suite_validate_only(server_cmd: str, fixtures_dir: Path, schema_path: Path) 
     res_idx = subprocess.run(cmd_idx, capture_output=True, text=True, timeout=30)
     assert res_idx.returncode == 0, f"--validate-only failed on index-v4.yaml:\n{res_idx.stderr}"
 
-    # 3. Valid positional files (.json and .json.zst)
-    for valid_file in ("rolling-extended-cache.json", "humble-extended-cache.json.zst"):
+    # 3. Valid positional files (.json and .json.gz)
+    for valid_file in ("rolling-extended-cache.json", "humble-extended-cache.json.gz"):
         pos_cmd = build_server_cmd(
             server_cmd,
             validate_only=True,
@@ -401,6 +396,27 @@ def suite_validate_only(server_cmd: str, fixtures_dir: Path, schema_path: Path) 
         )
         pos_res = subprocess.run(pos_cmd, capture_output=True, text=True, timeout=30)
         assert pos_res.returncode == 0, f"--validate-only {valid_file} failed:\n{pos_res.stderr}"
+
+    # 3b. Deprecated .json.zst positional file and zstd-only --cache-dir must fail cleanly
+    with tempfile.TemporaryDirectory(prefix="conformance_zstd_") as tmp:
+        zst_file = Path(tmp) / "rolling-extended-cache.json.zst"
+        zst_file.write_bytes(b"\x28\xb5\x2f\xfd" + b"\x00" * 16)
+        zst_pos_res = subprocess.run(
+            build_server_cmd(server_cmd, validate_only=True, schema_path=schema_path, positional_files=[zst_file]),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert zst_pos_res.returncode != 0, "Deprecated .json.zst unexpectedly passed positional --validate-only!"
+        assert zst_pos_res.stderr.strip(), "Deprecated .json.zst produced empty stderr"
+
+        zst_dir_res = subprocess.run(
+            build_server_cmd(server_cmd, validate_only=True, cache_dir=tmp, schema_path=schema_path),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert zst_dir_res.returncode != 0, "Directory containing only .json.zst unexpectedly passed!"
 
     # 4. Every invalid fixture must fail --validate-only non-zero with descriptive stderr
     invalid_dir = fixtures_dir / "invalid"
@@ -599,7 +615,7 @@ async def suite_http_conformance(server_cmd: str, fixtures_dir: Path, schema_pat
                 prompt_names = {p.name for p in prompts_res.prompts}
                 assert REQUIRED_PROMPTS.issubset(prompt_names), f"Missing prompts: {REQUIRED_PROMPTS - prompt_names}"
 
-                # 1. list_distros (verifies rolling .json/.json.zst deduplication + self-describing distro metadata + counts!)
+                # 1. list_distros (verifies rolling .json/.json.gz deduplication + self-describing distro metadata + counts!)
                 distros_payload = await call_json_tool(session, "list_distros")
                 assert distros_payload["default_distro"] == "rolling"
                 by_name = {d["name"]: d for d in distros_payload["distros"]}
@@ -609,6 +625,7 @@ async def suite_http_conformance(server_cmd: str, fixtures_dir: Path, schema_pat
                     assert d_info["distribution_type"] == gd["distribution_type"], f"{d_name} distribution_type mismatch"
                     assert d_info["distribution_status"] == gd["distribution_status"], f"{d_name} distribution_status mismatch"
                     assert d_info["python_version"] == gd["python_version"], f"{d_name} python_version mismatch"
+                    assert d_info["last_updated"] == gd["last_updated"], f"{d_name} last_updated (generated_at) mismatch"
                     assert d_info["package_count"] == gd["package_count"], f"{d_name} pkg count mismatch"
                     assert d_info["repo_count"] == gd["repo_count"], f"{d_name} repo count mismatch"
                     assert d_info["failed_repo_count"] == gd["failed_repo_count"], f"{d_name} failed repo count mismatch"
@@ -709,10 +726,16 @@ async def suite_http_conformance(server_cmd: str, fixtures_dir: Path, schema_pat
                 assert docs_root["readme"]["truncated"] is True
                 assert docs_root["readme"]["kept_lines"] == 20
                 assert docs_root["readme"]["total_lines"] == 75
+                assert docs_root["readme"]["raw_uri"].endswith("/README.rst"), (
+                    f"Expected explicit readme_filename README.rst, got {docs_root['readme']['raw_uri']}"
+                )
                 assert docs_root["contributing"]["present"] is True
                 assert docs_root["contributing"]["truncated"] is True
                 assert docs_root["contributing"]["kept_lines"] == 10
                 assert docs_root["contributing"]["total_lines"] == 32
+                assert docs_root["contributing"]["raw_uri"].endswith("/CONTRIBUTING.rst"), (
+                    f"Expected explicit contributing_filename CONTRIBUTING.rst, got {docs_root['contributing']['raw_uri']}"
+                )
 
                 docs_missing = await call_json_tool(session, "get_package_docs", {"package": "sensor_msgs"})
                 assert docs_missing["readme"]["present"] is False
@@ -1213,7 +1236,7 @@ async def suite_index_and_hot_reload(server_cmd: str, fixtures_dir: Path, schema
     mock = MockDistroHttpServer(fixtures_dir)
     mock.start()
     try:
-        # 4A. --index-url with omitted --distros => active ROS 2 distros + jazzy .json.zst auto-derivation + live reload
+        # 4A. --index-url with omitted --distros => active ROS 2 distros + jazzy .json.gz auto-derivation + live reload
         port = pick_free_port()
         cmd = build_server_cmd(
             server_cmd,
@@ -1243,44 +1266,51 @@ async def suite_index_and_hot_reload(server_cmd: str, fixtures_dir: Path, schema
 
             # Mutate rolling cache on mock server with a new canonical package + interface def + plugin -> hot reload!
             rolling_data = json.loads((fixtures_dir / "rolling-extended-cache.json").read_text(encoding="utf-8"))
-            rolling_data["distribution_file"]["repositories"]["hot_reload_test_pkg"] = {
-                "source": {"type": "git", "url": "https://github.com/ros2/hot_reload_test_pkg.git", "version": "main"},
-                "status": "maintained",
-            }
-            rolling_data["source_repo_resources"]["hot_reload_test_pkg"] = {
-                "_ref": "7777777777777777777777777777777777777777",
-                "_stars": 42,
-                "_description": "Hot reloaded package",
-                "_tags": ["reload"],
-                "hot_reload_test_pkg": {
-                    "package_path": "",
-                    "package.xml": (
-                        '<?xml version="1.0"?><package format="2"><name>hot_reload_test_pkg</name>'
-                        "<version>0.1.0</version><description>Added dynamically via hot reload</description>"
-                        '<maintainer email="test@ros.org">Test</maintainer><license>Apache-2.0</license>'
-                        "<buildtool_depend>ament_cmake</buildtool_depend><export><build_type>ament_cmake</build_type></export></package>"
-                    ),
-                    "launch_files": [],
-                    "msg_files": ["msg/ReloadStatus.msg"],
-                    "srv_files": [],
-                    "action_files": [],
-                    "msg_definitions": {"msg/ReloadStatus.msg": "bool ready\nuint32 reload_seq"},
-                    "plugin_definitions": {
-                        "hot_reload_plugin.xml": (
-                            '<?xml version="1.0" ?><library path="hot_reload_test_pkg">'
-                            '<class name="hot_reload::Plugin" type="hot_reload::Plugin" '
-                            'base_class_type="nav2_core::GlobalPlanner">'
-                            "<description>Hot reloaded plugin</description></class></library>"
-                        )
-                    },
+            rolling_data["generated_at"] = "2026-12-01T01:00:00Z"
+            rolling_data["repositories"]["hot_reload_test_pkg"] = {
+                "distribution": {
+                    "source": {"type": "git", "url": "https://github.com/ros2/hot_reload_test_pkg.git", "version": "main"},
+                    "status": "maintained",
+                },
+                "metadata": {
+                    "ref": "7777777777777777777777777777777777777777",
+                    "stars": 42,
+                    "description": "Hot reloaded package",
+                    "tags": ["reload"],
+                },
+                "packages": {
+                    "hot_reload_test_pkg": {
+                        "source": {
+                            "package_path": "",
+                            "package.xml": (
+                                '<?xml version="1.0"?><package format="2"><name>hot_reload_test_pkg</name>'
+                                "<version>0.1.0</version><description>Added dynamically via hot reload</description>"
+                                '<maintainer email="test@ros.org">Test</maintainer><license>Apache-2.0</license>'
+                                "<buildtool_depend>ament_cmake</buildtool_depend><export><build_type>ament_cmake</build_type></export></package>"
+                            ),
+                            "launch_files": [],
+                            "msg_files": ["msg/ReloadStatus.msg"],
+                            "srv_files": [],
+                            "action_files": [],
+                            "msg_definitions": {"msg/ReloadStatus.msg": "bool ready\nuint32 reload_seq"},
+                            "plugin_definitions": {
+                                "hot_reload_plugin.xml": (
+                                    '<?xml version="1.0" ?><library path="hot_reload_test_pkg">'
+                                    '<class name="hot_reload::Plugin" type="hot_reload::Plugin" '
+                                    'base_class_type="nav2_core::GlobalPlanner">'
+                                    "<description>Hot reloaded plugin</description></class></library>"
+                                )
+                            },
+                        }
+                    }
                 },
             }
             mutated_bytes = json.dumps(
                 rolling_data, separators=(",", ":"), sort_keys=True, ensure_ascii=False
             ).encode("utf-8")
             mock.update_file(
-                "rolling-extended-cache.json.zst",
-                compress_zstd(mutated_bytes),
+                "rolling-extended-cache.json.gz",
+                compress_gzip(mutated_bytes),
                 etag="v2-mutated",
                 last_modified="Tue, 01 Dec 2026 01:00:00 GMT",
             )
@@ -1323,8 +1353,8 @@ async def suite_index_and_hot_reload(server_cmd: str, fixtures_dir: Path, schema
             # Corrupt rolling cache -> must reject invalid reload, keep serving gen2, and report error on /readyz
             corrupt_bytes = (fixtures_dir / "invalid" / "missing_config.json").read_bytes()
             mock.update_file(
-                "rolling-extended-cache.json.zst",
-                compress_zstd(corrupt_bytes),
+                "rolling-extended-cache.json.gz",
+                compress_gzip(corrupt_bytes),
                 etag="v3-corrupt",
                 last_modified="Tue, 01 Dec 2026 02:00:00 GMT",
             )
@@ -1356,8 +1386,8 @@ async def suite_index_and_hot_reload(server_cmd: str, fixtures_dir: Path, schema
 
         # Restore valid rolling cache on mock server before starting fresh 4B server
         mock.update_file(
-            "rolling-extended-cache.json.zst",
-            (fixtures_dir / "rolling-extended-cache.json.zst").read_bytes(),
+            "rolling-extended-cache.json.gz",
+            (fixtures_dir / "rolling-extended-cache.json.gz").read_bytes(),
             etag="v1-restored",
             last_modified="Tue, 01 Dec 2026 00:00:00 GMT",
         )

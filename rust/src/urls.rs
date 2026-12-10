@@ -185,10 +185,10 @@ pub fn expand_release_tag(template: &str, package: &str, release_version: &str) 
         .replace("{upstream_version}", upstream)
 }
 
-/// Derive a Format 3 JSON+Zstd extended cache URL from a standard `distribution_cache` URL per contract §1.2:
-/// - `*-cache.yaml.gz` -> `*-extended-cache.json.zst`
+/// Derive a Format 3 JSON+gzip extended cache URL from a standard `distribution_cache` URL per contract §1.2:
+/// - `*-cache.yaml.gz` -> `*-extended-cache.json.gz`
 /// - `*-cache.yaml`    -> `*-extended-cache.json`
-/// - `*.yaml.gz`       -> `*-extended.json.zst`
+/// - `*.yaml.gz`       -> `*-extended.json.gz`
 /// - `*.yaml`          -> `*-extended.json`
 /// - otherwise `<base>-extended` (preserving `?query`).
 pub fn derive_extended_cache_url(distribution_cache_url: &str) -> String {
@@ -198,11 +198,11 @@ pub fn derive_extended_cache_url(distribution_cache_url: &str) -> String {
     };
 
     let derived = if let Some(prefix) = base.strip_suffix("-cache.yaml.gz") {
-        format!("{prefix}-extended-cache.json.zst")
+        format!("{prefix}-extended-cache.json.gz")
     } else if let Some(prefix) = base.strip_suffix("-cache.yaml") {
         format!("{prefix}-extended-cache.json")
     } else if let Some(prefix) = base.strip_suffix(".yaml.gz") {
-        format!("{prefix}-extended.json.zst")
+        format!("{prefix}-extended.json.gz")
     } else if let Some(prefix) = base.strip_suffix(".yaml") {
         format!("{prefix}-extended.json")
     } else {

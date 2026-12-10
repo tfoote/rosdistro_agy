@@ -1,4 +1,4 @@
-"""Tests for strict Draft 2020-12 schema validation and Format 3 JSON/zstd loading."""
+"""Tests for strict Draft 2020-12 schema validation and Format 3 JSON/gzip loading."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from importlib import resources
 from pathlib import Path
 
 import pytest
-import zstandard
 
 from rosdistro_mcp.cli import main
 from rosdistro_mcp.validation import (
@@ -28,15 +27,16 @@ def test_valid_fixtures_pass_schema_validation(fixtures_dir: Path) -> None:
     validator = SchemaValidator()
     for name in (
         "rolling-extended-cache.json",
-        "rolling-extended-cache.json.zst",
-        "humble-extended-cache.json.zst",
-        "jazzy-extended-cache.json.zst",
-        "iron-extended-cache.json.zst",
-        "noetic-extended-cache.json.zst",
+        "rolling-extended-cache.json.gz",
+        "humble-extended-cache.json.gz",
+        "jazzy-extended-cache.json.gz",
+        "iron-extended-cache.json.gz",
+        "noetic-extended-cache.json.gz",
     ):
         data = load_and_validate_cache_file(fixtures_dir / name, validator)
         assert data["version"] == 3
         assert data["type"] == "cache"
+        assert data["generated_at"].endswith("Z")
 
 
 def test_all_invalid_fixtures_fail_with_descriptive_error(fixtures_dir: Path) -> None:
@@ -53,33 +53,35 @@ def test_all_invalid_fixtures_fail_with_descriptive_error(fixtures_dir: Path) ->
             assert err.json_path is not None and err.json_path.startswith("$")
 
 
-def test_corrupt_zstd_gzip_yaml_and_json_fail_cleanly() -> None:
+def test_corrupt_gzip_zstd_yaml_and_json_fail_cleanly() -> None:
     validator = SchemaValidator()
-    with pytest.raises(CacheValidationError, match="Zstandard decompression failed"):
-        load_and_validate_cache_bytes(b"\x28\xb5\x2f\xfdnot-valid-zstd", validator, "bad.json.zst", is_zstd=True)
+    with pytest.raises(CacheValidationError, match="Gzip decompression failed"):
+        load_and_validate_cache_bytes(b"\x1f\x8bnot-valid-gzip", validator, "bad.json.gz", is_gzip=True)
 
-    with pytest.raises(CacheValidationError, match="Unsupported gzip/YAML"):
-        load_and_validate_cache_bytes(gzip.compress(b"version: 3\n"), validator, "legacy.yaml.gz")
+    with pytest.raises(CacheValidationError, match="Unsupported zstd"):
+        load_and_validate_cache_bytes(b"\x28\xb5\x2f\xfd" + b"\x00" * 12, validator, "legacy.json.zst")
 
     with pytest.raises(CacheValidationError, match="JSON parse error"):
-        load_and_validate_cache_bytes(b"type: cache\nversion: 3\n", validator, "legacy.yaml", is_zstd=False)
+        load_and_validate_cache_bytes(gzip.compress(b"type: cache\nversion: 3\n"), validator, "legacy.yaml.gz")
+
+    with pytest.raises(CacheValidationError, match="JSON parse error"):
+        load_and_validate_cache_bytes(b"type: cache\nversion: 3\n", validator, "legacy.yaml", is_gzip=False)
 
     with pytest.raises(CacheValidationError, match="Expected top-level JSON object"):
-        load_and_validate_cache_bytes(b"[1, 2, 3]", validator, "list.json", is_zstd=False)
+        load_and_validate_cache_bytes(b"[1, 2, 3]", validator, "list.json", is_gzip=False)
 
-    # Auto-detect zstd magic bytes with window_log=27 frame
-    params = zstandard.ZstdCompressionParameters.from_level(3, enable_ldm=True, window_log=27)
-    bad_zst = zstandard.ZstdCompressor(compression_params=params).compress(b'{"version": 2}')
+    # Auto-detect gzip magic bytes on invalid schema payload
+    bad_gz = gzip.compress(b'{"version": 2}')
     with pytest.raises(CacheValidationError):
-        load_and_validate_cache_bytes(bad_zst, validator, "auto_zst")
+        load_and_validate_cache_bytes(bad_gz, validator, "auto_gz")
 
 
-def test_cli_validate_only_positional_and_dir(fixtures_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_validate_only_positional_and_dir(fixtures_dir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     rc_pos = main(["--validate-only", str(fixtures_dir / "rolling-extended-cache.json")])
     assert rc_pos == 0
 
-    rc_zst = main(["--validate-only", str(fixtures_dir / "humble-extended-cache.json.zst")])
-    assert rc_zst == 0
+    rc_gz = main(["--validate-only", str(fixtures_dir / "humble-extended-cache.json.gz")])
+    assert rc_gz == 0
 
     rc_dir = main(["--validate-only", "--cache-dir", str(fixtures_dir)])
     assert rc_dir == 0
@@ -87,10 +89,17 @@ def test_cli_validate_only_positional_and_dir(fixtures_dir: Path, capsys: pytest
     rc_bad = main(["--validate-only", str(fixtures_dir / "invalid" / "missing_repo_ref.json")])
     assert rc_bad != 0
     captured = capsys.readouterr()
-    assert "_ref" in captured.err
+    assert "ref" in captured.err
     assert "$" in captured.err
 
     rc_yaml = main(["--validate-only", str(fixtures_dir / "invalid" / "legacy_yaml_cache.yaml.gz")])
     assert rc_yaml != 0
     captured2 = capsys.readouterr()
     assert captured2.err.strip()
+
+    zst_path = tmp_path / "rolling-extended-cache.json.zst"
+    zst_path.write_bytes(b"\x28\xb5\x2f\xfd" + b"\x00" * 16)
+    rc_zst = main(["--validate-only", str(zst_path)])
+    assert rc_zst != 0
+    captured3 = capsys.readouterr()
+    assert captured3.err.strip()

@@ -70,6 +70,11 @@ async fn full_golden_parity_via_index_v4_all_distros() {
             "{distro_name} python_version mismatch"
         );
         assert_eq!(
+            actual_d.last_updated,
+            gd["last_updated"].as_str().unwrap(),
+            "{distro_name} last_updated (generated_at) mismatch"
+        );
+        assert_eq!(
             actual_d.packages.len() as u64,
             gd["package_count"].as_u64().unwrap(),
             "{distro_name} package_count mismatch"
@@ -277,7 +282,7 @@ async fn default_index_filter_selects_active_ros2_distros_only() {
 }
 
 #[tokio::test]
-async fn cache_dir_deduplicates_json_and_json_zst_and_reads_self_describing_metadata() {
+async fn cache_dir_deduplicates_json_and_json_gz_and_reads_self_describing_metadata() {
     let fixtures = shared_fixtures_dir();
     let validator = CacheSchemaValidator::load(None).expect("load schema");
     let source = CacheSourceSpec::CacheDir {

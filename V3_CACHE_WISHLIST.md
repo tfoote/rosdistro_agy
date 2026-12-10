@@ -4,24 +4,24 @@ Because this MCP server is intentionally **100% self-contained to the V3 extende
 
 This document consolidates the baseline wishlist with concrete schema and interoperability gaps independently discovered during the Python (`python/WISHLIST_NOTES.md`) and Rust (`rust/WISHLIST_NOTES.md`) implementations across Milestone 1 and Phase 1 (v2).
 
-> **Upstream Sync (`ros-infrastructure/rosdistro#209`, branch `extended_cache_refactor` @ `b401eeccb388833031ae65a58038a50f0b45d828`)**: **9 of 12** wishlist items have shipped upstream (items `#1`, `#2`, `#4`, `#5`, `#6`, `#7`, `#8`, `#10`, `#11`). Three items remain open: **`#3`**, **`#9`**, and newly observed **`#12`** (minor `_truncation` key-naming polish).
+> **Upstream Sync (`ros-infrastructure/rosdistro#209` + [`rosdistro#221`](https://github.com/ros-infrastructure/rosdistro/pull/221) @ `03cc2b7f`)**: **11 of 12** wishlist items have shipped (items `#1`, `#2`, `#4`, `#5`, `#6`, `#7`, `#8`, `#9` [`generated_at` + UTC timestamps], `#10`, `#11` [`.json.gz` + colocated Shape A], and `#12` [structured `truncation` without `_` prefixes]). Item **`#3`** is partially shipped (repo-level `readme_filename` & `contributing_filename` shipped in `#221`; only package-level `.md`/`.rst` doc fallback remains open).
 
 ## Prioritized Summary
 
-| # | Requested Addition / Schema Tightening | Priority | Observed By | Upstream Area | Status (`rosdistro#209` @ `b401eeccb`) |
+| # | Requested Addition / Schema Tightening | Priority | Observed By | Upstream Area | Status (`rosdistro#221` @ `03cc2b7f`) |
 |---|---|---|---|---|---|
 | 1 | Interface Definition Contents (`.msg`, `.srv`, `.action`) | **P0 — Highest Agent Impact** | Baseline, Python, Rust | Cache builder + schema | **Shipped** (`msg_definitions`, `srv_definitions`, `action_definitions`) |
 | 2 | Self-Describing Distribution Metadata (`distribution_type`, `distribution_status`, `python_version`) | **P0 — Offline Correctness** | Python, Rust | Cache builder + schema | **Shipped** (optional top-level `distribution_type`, `distribution_status`, `python_version`) |
-| 3 | Package-Level `.md`/`.rst` Fallback & Recorded Matched Doc Filenames | **P1 — High** | Baseline, Python, Rust | Cache builder + schema | **Open** |
-| 4 | Standardize `source_repo_resources.<repo>` Package Keys & Require `package_path` | **P1 — High** | Python, Rust | Cache builder + schema | **Shipped** (`^[a-zA-Z0-9][a-zA-Z0-9._-]*$` keys + required `package_path`) |
-| 5 | Tighter Inner JSON Schema for `distribution_file` | **P1 — High** | Python, Rust | `rosdistro_cache_3.schema.json` | **Shipped** (`$defs/distribution_file` + repo specs) |
+| 3 | Package-Level `.md`/`.rst` Fallback & Recorded Matched Doc Filenames | **P1 — High** | Baseline, Python, Rust | Cache builder + schema | **Partially Shipped** (`metadata.readme_filename` & `contributing_filename` shipped in `#221`; package-level `.rst`/`.md` fallback still open) |
+| 4 | Standardize `repositories.<repo>.packages` Keys & Require `package_path` | **P1 — High** | Python, Rust | Cache builder + schema | **Shipped** (`^[a-zA-Z0-9][a-zA-Z0-9._-]*$` keys + required `package_path`) |
+| 5 | Tighter Inner JSON Schema for Repository Distribution Specs | **P1 — High** | Python, Rust | `rosdistro_cache_3.schema.json` | **Shipped** (`$defs/distribution_repository` + repo specs, colocated under `repositories.<repo>.distribution`) |
 | 6 | Launch File Summary / Extracted Arguments | **P1 — High** | Baseline, Python, Rust | Cache builder + schema | **Shipped** (`launch_summaries` via `launch_parser.py`) |
 | 7 | Pluginlib XML Exports | **P2 — Medium** | Baseline, Python, Rust | Cache builder + schema | **Shipped** (`plugin_definitions`) |
-| 8 | Structured Truncation Metadata Instead of In-Body Sentinel Line | **P2 — Medium** | Rust | Cache builder + schema | **Shipped** (`_truncation: {kept_lines, total_lines}`) |
-| 9 | Top-Level `generated_at` / `built_at` Timestamp & Consistent `_last_commit_time` | **P2 — Medium** | Baseline, Python, Rust | Cache builder + schema | **Open** |
-| 10 | Companion `rosdep` Resolution Summary (Optional Pruned Section) | **P2 — Medium** | Baseline, Rust | Cache builder + schema | **Shipped** (`rosdep_resources`, unpruned) |
-| 11 | Optional Canonical JSON Companion Format (`.json.gz` / `.json.zst`) | **P3 — Nice-to-Have** | Rust | Cache publisher / CLI | **Shipped** (Format 3 replaced YAML with `.json` / `.json.zst`, `window_log=27`) |
-| 12 | Consistent `_truncation` Key Naming Between Package and Repo Maps | **P3 — Polish** | Rust, Python | Cache builder + schema | **Open** *(observed in Phase 1)* |
+| 8 | Structured Truncation Metadata Instead of In-Body Sentinel Line | **P2 — Medium** | Rust | Cache builder + schema | **Shipped** (`truncation: {kept_lines, total_lines}`) |
+| 9 | Top-Level `generated_at` Timestamp & UTC Normalization | **P2 — Medium** | Baseline, Python, Rust | Cache builder + schema | **Shipped** (required top-level RFC-3339 UTC `generated_at` + normalized `last_update_time` in `#221`; GitHub `_last_commit_time` branch-ref polish remains minor) |
+| 10 | Companion `rosdep` Resolution Summary (Optional Pruned Section) | **P2 — Medium** | Baseline, Rust | Cache builder + schema | **Shipped** (`rosdep_resources`, with `last_update_time` in `#221`) |
+| 11 | Canonical JSON Companion Format (`.json.gz`) | **P3 — Nice-to-Have** | Rust | Cache publisher / CLI | **Shipped** (Format 3 colocated Shape A JSON + RFC 1952 `.json.gz` in `#221`) |
+| 12 | Consistent `truncation` Key Naming Between Package and Repo Maps | **P3 — Polish** | Rust, Python | Cache builder + schema | **Shipped** (all `_`-prefixed keys dropped in `#221`: `metadata.truncation.{readme, contributing}` and `{source,release}.truncation`) |
 
 ---
 

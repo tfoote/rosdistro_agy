@@ -61,7 +61,7 @@ async fn local_cache_dir_refresh_detects_changes_and_rejects_corrupt_updates() {
     let valid_raw =
         std::fs::read(fixtures.join("rolling-extended-cache.json")).expect("read valid");
     let mut patched_val: Value = serde_json::from_slice(&valid_raw).expect("parse json");
-    patched_val["source_repo_resources"]["slam_toolbox"]["_stars"] = serde_json::json!(2401);
+    patched_val["repositories"]["slam_toolbox"]["metadata"]["stars"] = serde_json::json!(2401);
     std::fs::write(&target, serde_json::to_vec(&patched_val).unwrap()).expect("write patched");
 
     match client
@@ -84,30 +84,87 @@ async fn local_cache_dir_refresh_detects_changes_and_rejects_corrupt_updates() {
 }
 
 #[test]
-fn handles_array_distribution_file_ignored_repos_and_version_placeholder() {
+fn handles_colocated_edge_cases_ignored_repos_moved_packages_filenames_and_version_placeholder() {
     let fixtures = shared_fixtures_dir();
     let raw = std::fs::read(fixtures.join("rolling-extended-cache.json")).unwrap();
     let mut val = parse_format3_cache_bytes(&raw, "rolling-extended-cache.json").unwrap();
 
-    // Convert distribution_file from single object to array of objects
-    let dist_obj = val["distribution_file"].clone();
-    val["distribution_file"] = Value::Array(vec![dist_obj]);
+    val["generated_at"] = Value::String("2026-12-10T16:45:00Z".to_string());
 
-    // Mark `apriltag_ros` source repo as `_rosindex_ignore: true`
-    val["source_repo_resources"]["apriltag_ros"]["_rosindex_ignore"] = Value::Bool(true);
+    // Mark `apriltag_ros` repo metadata as `rosindex_ignore: true`
+    val["repositories"]["apriltag_ros"]["metadata"]["rosindex_ignore"] = Value::Bool(true);
 
     // Replace version with `:{version}` placeholder inside `rclcpp` package.xml
-    let orig_xml = val["source_repo_resources"]["rclcpp"]["rclcpp"]["package.xml"]
+    let orig_xml = val["repositories"]["rclcpp"]["packages"]["rclcpp"]["source"]["package.xml"]
         .as_str()
         .unwrap()
         .replace("<version>21.2.0</version>", "<version>:{version}</version>");
-    val["source_repo_resources"]["rclcpp"]["rclcpp"]["package.xml"] = Value::String(orig_xml);
+    val["repositories"]["rclcpp"]["packages"]["rclcpp"]["source"]["package.xml"] =
+        Value::String(orig_xml);
 
-    // Must still pass strict Draft 2020-12 schema!
+    // Cross-repo moved package: `a_new_repo` owns `source`, `z_old_repo` owns `release`
+    let moved_xml = concat!(
+        r#"<?xml version="1.0"?><package format="2"><name>moved_pkg</name>"#,
+        "<version>3.1.0</version><description>Moved package</description>",
+        r#"<maintainer email="dev@example.org">Dev</maintainer><license>Apache-2.0</license></package>"#
+    );
+    val["repositories"]["a_new_repo"] = serde_json::json!({
+        "distribution": {
+            "source": {"type": "git", "url": "https://github.com/org/a_new_repo.git", "version": "main"},
+            "status": "maintained"
+        },
+        "metadata": {
+            "ref": "cccccccccccccccccccccccccccccccccccccccc",
+            "stars": 123,
+            "readme": "# Plain markdown text",
+            "readme_filename": "README.rst",
+            "contributing": "# Plain contributing",
+            "contributing_filename": "CONTRIBUTING.rst"
+        },
+        "packages": {
+            "moved_pkg": {
+                "source": {
+                    "package_path": "",
+                    "package.xml": moved_xml,
+                    "msg_files": ["msg/Moved.msg"],
+                    "msg_definitions": {"msg/Moved.msg": "bool ok"}
+                }
+            }
+        },
+        "source_failure": {
+            "url": "https://github.com/org/a_new_repo.git",
+            "version": "main",
+            "failed_at": "2026-12-10T16:00:00Z",
+            "permanent": false,
+            "error": "Transient timeout"
+        }
+    });
+    val["repositories"]["z_old_repo"] = serde_json::json!({
+        "distribution": {
+            "release": {
+                "packages": ["moved_pkg"],
+                "tags": {"release": "release/rolling/{package}/{version}"},
+                "url": "https://github.com/org/z_old_repo-release.git",
+                "version": "3.0.0-1"
+            },
+            "status": "maintained"
+        },
+        "packages": {
+            "moved_pkg": {
+                "release": {
+                    "version": "3.0.0-1",
+                    "package.xml": moved_xml,
+                    "CHANGELOG.rst": "3.0.0\n* Initial release\n"
+                }
+            }
+        }
+    });
+
+    // Must pass strict Draft 2020-12 schema!
     let validator = CacheSchemaValidator::load(None).expect("load schema");
     validator
-        .validate(&val, "array-dist-file-test")
-        .expect("array distribution_file must validate");
+        .validate(&val, "colocated-edge-cases-test")
+        .expect("colocated edge cases must validate");
 
     let catalog = build_distro_catalog(
         &val,
@@ -116,10 +173,42 @@ fn handles_array_distribution_file_ignored_repos_and_version_placeholder() {
     )
     .expect("build catalog");
 
+    assert_eq!(catalog.last_updated, "2026-12-10T16:45:00Z");
     // Ignored repo must not index packages
     assert!(catalog.get_package("apriltag_ros").is_none());
     // `:{version}` placeholder must be expanded from release_version (`21.2.0-1` -> `21.2.0`)
     assert_eq!(catalog.get_package("rclcpp").unwrap().version, "21.2.0");
+
+    // Moved package stays attached to `a_new_repo`, preserves source interfaces & explicit doc filenames,
+    // merges release metadata/changelog from `z_old_repo`, and preserves coexisting `source_failure`.
+    let moved = catalog.get_package("moved_pkg").expect("moved_pkg present");
+    assert_eq!(moved.repo, "a_new_repo");
+    assert!(moved.released);
+    assert_eq!(moved.release_version.as_deref(), Some("3.0.0-1"));
+    assert_eq!(
+        moved.doc_contents.changelog.as_deref(),
+        Some("3.0.0\n* Initial release\n")
+    );
+    assert_eq!(moved.interfaces.msg_files.len(), 1);
+    assert!(
+        moved
+            .doc_contents
+            .readme_raw_uri
+            .as_deref()
+            .unwrap_or("")
+            .ends_with("/README.rst")
+    );
+    assert!(
+        moved
+            .doc_contents
+            .contributing_raw_uri
+            .as_deref()
+            .unwrap_or("")
+            .ends_with("/CONTRIBUTING.rst")
+    );
+    let moved_repo = catalog.get_repo("a_new_repo").unwrap();
+    assert!(moved_repo.failed_info.is_some());
+    assert!(moved_repo.git_ref.is_some());
 }
 
 #[test]
@@ -161,14 +250,14 @@ fn plugin_xml_parser_handles_library_class_libraries_default_name_and_malformed(
 }
 
 #[test]
-fn cli_validate_only_accepts_json_zst_and_rejects_invalid_or_yaml() {
+fn cli_validate_only_accepts_json_gz_and_rejects_invalid_yaml_or_zstd() {
     let fixtures = shared_fixtures_dir();
     let bin = env!("CARGO_BIN_EXE_rosdistro-mcp");
 
     let ok_out = Command::new(bin)
         .arg("--validate-only")
         .arg(fixtures.join("rolling-extended-cache.json"))
-        .arg(fixtures.join("humble-extended-cache.json.zst"))
+        .arg(fixtures.join("humble-extended-cache.json.gz"))
         .output()
         .expect("run rosdistro-mcp --validate-only");
     assert!(
@@ -190,7 +279,7 @@ fn cli_validate_only_accepts_json_zst_and_rejects_invalid_or_yaml() {
         assert!(!bad_out.stderr.is_empty());
     }
 
-    // Directory containing only legacy Format 3 .yaml.gz must fail cleanly
+    // Directory containing only legacy Format 3 .yaml.gz or deprecated .json.zst must fail cleanly
     let tmp = tempfile::tempdir().expect("tempdir");
     std::fs::copy(
         fixtures.join("invalid").join("legacy_yaml_cache.yaml.gz"),
@@ -205,4 +294,14 @@ fn cli_validate_only_accepts_json_zst_and_rejects_invalid_or_yaml() {
         .expect("run --validate-only on yaml-only dir");
     assert!(!yaml_dir_out.status.success());
     assert!(!yaml_dir_out.stderr.is_empty());
+
+    let zst_path = tmp.path().join("rolling-extended-cache.json.zst");
+    std::fs::write(&zst_path, [0x28u8, 0xB5, 0x2F, 0xFD, 0x00, 0x00]).expect("write zst");
+    let zst_pos_out = Command::new(bin)
+        .arg("--validate-only")
+        .arg(&zst_path)
+        .output()
+        .expect("run --validate-only on zst file");
+    assert!(!zst_pos_out.status.success());
+    assert!(!zst_pos_out.stderr.is_empty());
 }

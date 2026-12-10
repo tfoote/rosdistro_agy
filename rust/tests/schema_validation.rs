@@ -14,42 +14,46 @@ fn shared_fixtures_dir() -> PathBuf {
 }
 
 #[test]
-fn format3_json_and_zstd_caches_parse_identically_and_pass_draft_2020_12() {
+fn format3_json_and_gzip_caches_parse_identically_and_pass_draft_2020_12() {
     let fixtures = shared_fixtures_dir();
     let json_raw = std::fs::read(fixtures.join("rolling-extended-cache.json")).unwrap();
-    let zst_raw = std::fs::read(fixtures.join("rolling-extended-cache.json.zst")).unwrap();
+    let gz_raw = std::fs::read(fixtures.join("rolling-extended-cache.json.gz")).unwrap();
 
     let val_json = parse_format3_cache_bytes(&json_raw, "rolling-extended-cache.json")
         .expect("parse Format 3 .json");
-    let val_zst = parse_format3_cache_bytes(&zst_raw, "rolling-extended-cache.json.zst")
-        .expect("parse Format 3 .json.zst (window_log=27)");
-    assert_eq!(val_json, val_zst);
+    let val_gz = parse_format3_cache_bytes(&gz_raw, "rolling-extended-cache.json.gz")
+        .expect("parse Format 3 .json.gz");
+    assert_eq!(val_json, val_gz);
 
     let validator = CacheSchemaValidator::load(None).expect("load embedded schema");
     validator
         .validate(&val_json, "rolling-extended-cache.json")
         .expect("valid rolling cache must pass Draft 2020-12");
 
-    // Verify compressed-only fixture (.json.zst with window_log=27) also validates cleanly
-    let humble_raw = std::fs::read(fixtures.join("humble-extended-cache.json.zst")).unwrap();
-    let humble_val = parse_format3_cache_bytes(&humble_raw, "humble-extended-cache.json.zst")
-        .expect("parse humble .json.zst");
+    // Verify compressed-only fixture (.json.gz) also validates cleanly
+    let humble_raw = std::fs::read(fixtures.join("humble-extended-cache.json.gz")).unwrap();
+    let humble_val = parse_format3_cache_bytes(&humble_raw, "humble-extended-cache.json.gz")
+        .expect("parse humble .json.gz");
     validator
-        .validate(&humble_val, "humble-extended-cache.json.zst")
+        .validate(&humble_val, "humble-extended-cache.json.gz")
         .expect("humble cache must pass Draft 2020-12");
 }
 
 #[test]
-fn format3_parser_rejects_yaml_and_gzip_inputs() {
+fn format3_parser_rejects_yaml_and_zstd_inputs() {
     let yaml_payload = b"type: cache\nversion: 3\n";
     let err = parse_format3_cache_bytes(yaml_payload, "rolling-extended-cache.yaml")
         .expect_err("YAML extension must be rejected");
     assert!(format!("{err:#}").contains("not supported"));
 
-    let gz_magic = &[0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00];
-    let err_gz = parse_format3_cache_bytes(gz_magic, "rolling-extended-cache.json.zst")
-        .expect_err("gzip magic bytes must be rejected");
-    assert!(format!("{err_gz:#}").contains("gzip"));
+    let zst_magic = &[0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00];
+    let err_zst_ext = parse_format3_cache_bytes(zst_magic, "rolling-extended-cache.json.zst")
+        .expect_err(".json.zst extension must be rejected");
+    assert!(format!("{err_zst_ext:#}").contains("not supported"));
+
+    let err_zst_magic = parse_format3_cache_bytes(zst_magic, "rolling-extended-cache.json.gz")
+        .expect_err("zstd magic bytes must be rejected");
+    assert!(format!("{err_zst_magic:#}").contains("zstd"));
 }
 
 #[test]
@@ -64,8 +68,8 @@ fn all_invalid_fixtures_are_strictly_rejected() {
         .collect();
     files.sort();
     assert!(
-        files.len() >= 9,
-        "expected >=9 invalid fixtures, found {}",
+        files.len() >= 10,
+        "expected >=10 invalid fixtures, found {}",
         files.len()
     );
 
@@ -81,6 +85,7 @@ fn all_invalid_fixtures_are_strictly_rejected() {
             msg.contains("validation failed")
                 || msg.contains("not supported")
                 || msg.contains("JSON parse error")
+                || msg.contains("zstd")
                 || msg.contains("gzip"),
             "unexpected error message for {}: {msg}",
             path.display()
@@ -92,7 +97,7 @@ fn all_invalid_fixtures_are_strictly_rejected() {
 fn derive_extended_cache_url_handles_all_contract_patterns() {
     assert_eq!(
         derive_extended_cache_url("jazzy-cache.yaml.gz"),
-        "jazzy-extended-cache.json.zst"
+        "jazzy-extended-cache.json.gz"
     );
     assert_eq!(
         derive_extended_cache_url("https://example.org/rolling-cache.yaml?token=123"),
@@ -100,7 +105,7 @@ fn derive_extended_cache_url_handles_all_contract_patterns() {
     );
     assert_eq!(
         derive_extended_cache_url("custom.yaml.gz"),
-        "custom-extended.json.zst"
+        "custom-extended.json.gz"
     );
     assert_eq!(
         derive_extended_cache_url("custom.yaml?v=2"),

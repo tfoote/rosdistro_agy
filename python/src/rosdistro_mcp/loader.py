@@ -30,7 +30,7 @@ from rosdistro_mcp.validation import (
 logger = logging.getLogger(__name__)
 
 _EXT_JSON_SUFFIX = "-extended-cache.json"
-_EXT_ZST_SUFFIX = "-extended-cache.json.zst"
+_EXT_GZ_SUFFIX = "-extended-cache.json.gz"
 
 
 def utc_now_iso() -> str:
@@ -43,7 +43,7 @@ class CacheTarget:
     location: str  # http(s)://..., file://..., or local filesystem path
     meta: DistroMetadata | None
     is_http: bool
-    is_zstd_hint: bool | None = None
+    is_gzip_hint: bool | None = None
 
 
 @dataclass
@@ -83,13 +83,13 @@ def _local_path_from_location(location: str) -> Path:
 
 
 def _discover_cache_dir_targets(config: ServerConfig) -> list[CacheTarget]:
-    """Scan --cache-dir ONLY for <distro>-extended-cache.json(.zst), preferring .json over .json.zst."""
+    """Scan --cache-dir ONLY for <distro>-extended-cache.json(.gz), preferring .json over .json.gz."""
     assert config.cache_dir is not None
     cache_dir = config.cache_dir
     if not cache_dir.is_dir():
         raise CacheValidationError(f"Cache directory does not exist: {cache_dir}", source=str(cache_dir))
 
-    discovered: dict[str, tuple[Path, bool]] = {}  # distro -> (path, is_zst)
+    discovered: dict[str, tuple[Path, bool]] = {}  # distro -> (path, is_gz)
     for p in sorted(cache_dir.iterdir()):
         if not p.is_file():
             continue
@@ -97,10 +97,10 @@ def _discover_cache_dir_targets(config: ServerConfig) -> list[CacheTarget]:
         if name.endswith(_EXT_JSON_SUFFIX):
             distro = name[: -len(_EXT_JSON_SUFFIX)]
             if distro:
-                # Prefer uncompressed .json over .json.zst (contract §1.2)
+                # Prefer uncompressed .json over .json.gz (contract §1.2)
                 discovered[distro] = (p, False)
-        elif name.endswith(_EXT_ZST_SUFFIX):
-            distro = name[: -len(_EXT_ZST_SUFFIX)]
+        elif name.endswith(_EXT_GZ_SUFFIX):
+            distro = name[: -len(_EXT_GZ_SUFFIX)]
             if distro and distro not in discovered:
                 discovered[distro] = (p, True)
 
@@ -118,13 +118,13 @@ def _discover_cache_dir_targets(config: ServerConfig) -> list[CacheTarget]:
 
     if not selected_names:
         raise CacheValidationError(
-            f"No *-extended-cache.json(.zst) files found in {cache_dir}",
+            f"No *-extended-cache.json(.gz) files found in {cache_dir}",
             source=str(cache_dir),
         )
 
     targets: list[CacheTarget] = []
     for distro in selected_names:
-        path, is_zst = discovered[distro]
+        path, is_gz = discovered[distro]
         # In standalone --cache-dir mode, pass meta=None so ingestion reads self-describing
         # top-level metadata from the Format 3 JSON first before falling back to heuristics.
         targets.append(
@@ -133,7 +133,7 @@ def _discover_cache_dir_targets(config: ServerConfig) -> list[CacheTarget]:
                 location=str(path),
                 meta=None,
                 is_http=False,
-                is_zstd_hint=is_zst,
+                is_gzip_hint=is_gz,
             )
         )
     return targets
@@ -205,7 +205,7 @@ def _parse_index_targets(
             raw_rel = str(ext_url)
             if not is_format3_json_path(raw_rel):
                 raise CacheValidationError(
-                    f"Distribution '{distro}' extended_distribution_cache '{raw_rel}' must end in .json or .json.zst",
+                    f"Distribution '{distro}' extended_distribution_cache '{raw_rel}' must end in .json or .json.gz",
                     source=index_url,
                 )
         else:
@@ -232,16 +232,25 @@ def _parse_index_targets(
             python_version=py_val,
         )
         path_lower = urlsplit(resolved).path.lower()
-        is_zstd_hint: bool | None = (
-            True if path_lower.endswith(".json.zst") else (False if path_lower.endswith(".json") else None)
+        is_http = _is_http_url(resolved)
+        # For HTTP URLs, auto-detect gzip by magic bytes (`None`) so transparent
+        # CDN/server `Content-Encoding: gzip` auto-decompression by httpx works cleanly.
+        is_gzip_hint: bool | None = (
+            None
+            if is_http
+            else (
+                True
+                if path_lower.endswith(".json.gz")
+                else (False if path_lower.endswith(".json") else None)
+            )
         )
         targets.append(
             CacheTarget(
                 distro=distro,
                 location=resolved,
                 meta=meta,
-                is_http=_is_http_url(resolved),
-                is_zstd_hint=is_zstd_hint,
+                is_http=is_http,
+                is_gzip_hint=is_gzip_hint,
             )
         )
     return targets
@@ -398,7 +407,7 @@ class CacheSourceLoader:
                         raw_bytes,
                         self.validator,
                         source_label=f"{target.distro} ({target.location})",
-                        is_zstd=target.is_zstd_hint,
+                        is_gzip=target.is_gzip_hint,
                     )
                     distro_data = ingest_distro_cache(
                         target.distro, cache_dict, meta=target.meta, loaded_at=loaded_at
@@ -448,7 +457,7 @@ class CacheSourceLoader:
                         raw_bytes,
                         self.validator,
                         source_label=f"{target.distro} ({local_path})",
-                        is_zstd=target.is_zstd_hint,
+                        is_gzip=target.is_gzip_hint,
                     )
                     distro_data = ingest_distro_cache(
                         target.distro, cache_dict, meta=target.meta, loaded_at=loaded_at
@@ -485,12 +494,12 @@ class CacheSourceLoader:
                     raise CacheValidationError("File does not exist", source=str(p))
                 if not is_format3_json_path(p.name):
                     raise CacheValidationError(
-                        f"Unsupported Format 3 cache file '{p.name}'; only .json and .json.zst are accepted",
+                        f"Unsupported Format 3 cache file '{p.name}'; only .json and .json.gz are accepted",
                         source=str(p),
                     )
                 raw = p.read_bytes()
-                is_zst = p.name.lower().endswith(".json.zst")
-                load_and_validate_cache_bytes(raw, self.validator, source_label=str(p), is_zstd=is_zst)
+                is_gz = p.name.lower().endswith(".json.gz")
+                load_and_validate_cache_bytes(raw, self.validator, source_label=str(p), is_gzip=is_gz)
                 validated.append(str(p))
             return validated
 
@@ -525,7 +534,7 @@ class CacheSourceLoader:
                     raw_bytes,
                     self.validator,
                     source_label=f"{target.distro} ({target.location})",
-                    is_zstd=target.is_zstd_hint,
+                    is_gzip=target.is_gzip_hint,
                 )
                 validated.append(f"{target.distro}: {target.location}")
         return validated

@@ -1,4 +1,4 @@
-"""Exhaustive golden parity and edge-case tests for Format 3 JSON+zstd cache ingestion."""
+"""Exhaustive golden parity and edge-case tests for Format 3 JSON+gzip colocated cache ingestion."""
 
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ def test_full_golden_parity_all_five_distros(fixtures_dir: Path, tmp_path: Path)
                 "distribution_type",
                 "distribution_status",
                 "python_version",
+                "last_updated",
                 "package_count",
                 "repo_count",
                 "failed_repo_count",
@@ -140,65 +141,133 @@ def test_full_golden_parity_all_five_distros(fixtures_dir: Path, tmp_path: Path)
 
 
 def test_ingestion_edge_cases_and_plugin_xml(fixtures_dir: Path) -> None:
-    """Test array distribution_file, _ignored repos, :{version}, structured _truncation, plugin XML forms, rosdep filtering."""
+    """Test colocated Shape A edge cases: ignored repos, :{version}, truncation, moved packages, filenames, failed+metadata coexistence, plugin XML, rosdep filtering."""
     validator = SchemaValidator()
     base = load_and_validate_cache_file(fixtures_dir / "rolling-extended-cache.json", validator)
     data = copy.deepcopy(base)
 
-    # Convert distribution_file into a 2-element array
-    df1 = copy.deepcopy(data["distribution_file"])
-    df2 = {
-        "type": "distribution",
-        "version": 2,
-        "release_platforms": {"ubuntu": ["noble"], "debian": ["bookworm"]},
-        "repositories": {
-            "ignored_repo": {
-                "source": {"type": "git", "url": "https://github.com/org/ignored_repo.git", "version": "main"},
-                "status": "maintained",
-            },
-            "version_placeholder_repo": {
-                "source": {"type": "git", "url": "https://github.com/org/vph.git", "version": "HEAD"},
-                "release": {
-                    "tags": {"release": "release/rolling/{package}/{version}"},
-                    "url": "https://github.com/org/vph-release.git",
-                    "version": "2.3.4-1",
-                },
-            },
-        },
-    }
-    data["distribution_file"] = [df1, df2]
+    data["release_platforms"] = {"ubuntu": ["noble"], "debian": ["bookworm"]}
+    data["generated_at"] = "2026-12-10T15:30:00Z"
 
-    data["source_repo_resources"]["ignored_repo"] = {
-        "_ref": "a" * 40,
-        "_ignored": True,
-        "should_skip_pkg": {
-            "package_path": "",
-            "package.xml": (
-                '<?xml version="1.0"?><package format="2"><name>should_skip_pkg</name>'
-                "<version>0.1.0</version><description>Ignored</description>"
-                '<maintainer email="dev@example.org">Dev</maintainer><license>MIT</license></package>'
-            ),
+    data["repositories"]["ignored_repo"] = {
+        "distribution": {
+            "source": {"type": "git", "url": "https://github.com/org/ignored_repo.git", "version": "main"},
+            "status": "maintained",
+        },
+        "metadata": {
+            "ref": "a" * 40,
+            "ignored": True,
+        },
+        "packages": {
+            "should_skip_pkg": {
+                "source": {
+                    "package_path": "",
+                    "package.xml": (
+                        '<?xml version="1.0"?><package format="2"><name>should_skip_pkg</name>'
+                        "<version>0.1.0</version><description>Ignored</description>"
+                        '<maintainer email="dev@example.org">Dev</maintainer><license>MIT</license></package>'
+                    ),
+                }
+            }
         },
     }
-    data["source_repo_resources"]["version_placeholder_repo"] = {
-        "_ref": "b" * 40,
-        "vph_pkg": {
-            "package_path": "",
-            "package.xml": (
-                '<?xml version="1.0"?><package format="2"><name>vph_pkg</name>'
-                "<version>:{version}</version><description>Placeholder version</description>"
-                '<maintainer email="dev@example.org">Dev</maintainer><license>MIT</license></package>'
-            ),
-            # Legacy sentinel text MUST NOT be treated as truncated without _truncation metadata!
-            "README.md": "# Title\nTruncated content at 10 of 99 lines",
+    data["repositories"]["version_placeholder_repo"] = {
+        "distribution": {
+            "source": {"type": "git", "url": "https://github.com/org/vph.git", "version": "HEAD"},
+            "release": {
+                "tags": {"release": "release/rolling/{package}/{version}"},
+                "url": "https://github.com/org/vph-release.git",
+                "version": "2.3.4-1",
+            },
+        },
+        "metadata": {
+            "ref": "b" * 40,
+            "readme": "# Markdown text with no rst markers",
+            "readme_filename": "README.rst",
+            "contributing": "# Contributing md text",
+            "contributing_filename": "CONTRIBUTING.rst",
+        },
+        "packages": {
+            "vph_pkg": {
+                "source": {
+                    "package_path": "",
+                    "package.xml": (
+                        '<?xml version="1.0"?><package format="2"><name>vph_pkg</name>'
+                        "<version>:{version}</version><description>Placeholder version</description>"
+                        '<maintainer email="dev@example.org">Dev</maintainer><license>MIT</license></package>'
+                    ),
+                    # Legacy sentinel text MUST NOT be treated as truncated without truncation metadata!
+                    "README.md": "# Title\nTruncated content at 10 of 99 lines",
+                }
+            }
+        },
+        # Coexistence of cached metadata + transient source_failure
+        "source_failure": {
+            "url": "https://github.com/org/vph.git",
+            "version": "HEAD",
+            "failed_at": "2026-12-10T15:00:00Z",
+            "permanent": False,
+            "error": "Transient timeout",
         },
     }
-    data["failed_source_repos"]["only_in_failed_repo"] = {
-        "url": "https://github.com/org/only_failed.git",
-        "version": "main",
-        "failed_at": "2026-12-01T00:00:00Z",
-        "permanent": True,
-        "error": "Repository moved",
+    data["repositories"]["only_in_failed_repo"] = {
+        "packages": {},
+        "source_failure": {
+            "url": "https://github.com/org/only_failed.git",
+            "version": "main",
+            "failed_at": "2026-12-01T00:00:00Z",
+            "permanent": True,
+            "error": "Repository moved",
+        },
+    }
+    # Cross-repo moved package: source lives in alphabetically-earlier `a_new_repo`,
+    # release still lives in alphabetically-later `z_old_repo`. Must NOT clobber source!
+    moved_xml = (
+        '<?xml version="1.0"?><package format="2"><name>moved_pkg</name>'
+        "<version>3.1.0</version><description>Package moved between repos</description>"
+        '<maintainer email="dev@example.org">Dev</maintainer><license>Apache-2.0</license></package>'
+    )
+    data["repositories"]["a_new_repo"] = {
+        "distribution": {
+            "source": {"type": "git", "url": "https://github.com/org/a_new_repo.git", "version": "main"},
+            "status": "maintained",
+        },
+        "metadata": {
+            "ref": "c" * 40,
+            "stars": 123,
+            "readme": "# Repo root readme",
+            "readme_filename": "README.rst",
+        },
+        "packages": {
+            "moved_pkg": {
+                "source": {
+                    "package_path": "",
+                    "package.xml": moved_xml,
+                    "msg_files": ["msg/Moved.msg"],
+                    "msg_definitions": {"msg/Moved.msg": "bool ok"},
+                }
+            }
+        },
+    }
+    data["repositories"]["z_old_repo"] = {
+        "distribution": {
+            "release": {
+                "packages": ["moved_pkg"],
+                "tags": {"release": "release/rolling/{package}/{version}"},
+                "url": "https://github.com/org/z_old_repo-release.git",
+                "version": "3.0.0-1",
+            },
+            "status": "maintained",
+        },
+        "packages": {
+            "moved_pkg": {
+                "release": {
+                    "version": "3.0.0-1",
+                    "package.xml": moved_xml,
+                    "CHANGELOG.rst": "3.0.0\n* Initial release\n",
+                }
+            }
+        },
     }
 
     validator.validate(data, "edge_cases")
@@ -209,15 +278,29 @@ def test_ingestion_edge_cases_and_plugin_xml(fixtures_dir: Path) -> None:
         loaded_at="2026-12-01T00:00:00Z",
     )
 
+    assert ingested.last_updated == "2026-12-10T15:30:00Z"
     assert "should_skip_pkg" not in ingested.packages
     assert "vph_pkg" in ingested.packages
     assert ingested.packages["vph_pkg"].version == "2.3.4"
     assert ingested.packages["vph_pkg"].readme_truncated is False
     assert ingested.packages["vph_pkg"].readme_kept_lines is None
+    assert (ingested.packages["vph_pkg"].contributing_raw_uri or "").endswith("/CONTRIBUTING.rst")
     assert ingested.repos["version_placeholder_repo"].version == "b" * 40
+    assert ingested.repos["version_placeholder_repo"].failed_info is not None
+    assert ingested.repos["version_placeholder_repo"].ref == "b" * 40
     assert "only_in_failed_repo" in ingested.repos
     assert ingested.repos["only_in_failed_repo"].failed_info is not None
     assert ingested.release_platforms["debian"] == ["bookworm"]
+
+    # Moved package preserves source repo `a_new_repo`, interfaces, repo_root README.rst filename,
+    # AND merges cross-repo release metadata/changelog from `z_old_repo`!
+    moved = ingested.packages["moved_pkg"]
+    assert moved.repo == "a_new_repo"
+    assert moved.released is True
+    assert moved.release_version == "3.0.0-1"
+    assert moved.changelog == "3.0.0\n* Initial release\n"
+    assert len(moved.interfaces["msg_files"]) == 1
+    assert (moved.readme_raw_uri or "").endswith("/README.rst")
 
     # Plugin XML parsing: <class_libraries>, missing name defaults to type, malformed XML skipped gracefully
     parsed_plugins = parse_plugin_definitions(

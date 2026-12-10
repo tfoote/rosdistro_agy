@@ -45,7 +45,7 @@ def create_mcp_server(state: AppState) -> MCPServer[Any]:
         description=(
             "Offline-capable MCP server for searching and inspecting ROS distributions, packages, "
             "repositories, dependencies, interface definitions, launch summaries, pluginlib classes, "
-            "rosdep system dependencies, and documentation from Format 3 JSON+zstd extended caches."
+            "rosdep system dependencies, and documentation from Format 3 JSON+gzip extended caches."
         ),
         version=__version__,
         log_level="WARNING",

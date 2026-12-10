@@ -1,8 +1,8 @@
 # ROS Distro Format 3 Extended Cache MCP Server (`rosdistro-mcp`)
 
-An **offline-capable, 100% self-contained Model Context Protocol (MCP) server** for discovering, searching, and inspecting ROS distributions, packages, repositories, dependencies, full interface definitions (`.msg`, `.srv`, `.action`), static launch summaries, pluginlib exports, OS/Python `rosdep` system dependencies, and cached documentation directly from **ROS Distro Format 3 extended caches** (`<distro>-extended-cache.json(.zst)` from [`ros-infrastructure/rosdistro#209`](https://github.com/ros-infrastructure/rosdistro/pull/209), branch `extended_cache_refactor` @ `b401eeccb388833031ae65a58038a50f0b45d828`).
+An **offline-capable, 100% self-contained Model Context Protocol (MCP) server** for discovering, searching, and inspecting ROS distributions, packages, repositories, dependencies, full interface definitions (`.msg`, `.srv`, `.action`), static launch summaries, pluginlib exports, OS/Python `rosdep` system dependencies, and cached documentation directly from **ROS Distro Format 3 extended caches** (`<distro>-extended-cache.json(.gz)` from [`ros-infrastructure/rosdistro#221`](https://github.com/ros-infrastructure/rosdistro/pull/221), landing into `extended_cache_refactor` @ `03cc2b7f`).
 
-> **Format 3 Clean Break (`.json` / `.json.zst` Only)**: Format 3 extended caches are strictly **JSON** or **Zstandard-compressed JSON** (`.json` / `.json.zst` with long-distance matching `window_log=27`, 128 MiB window). Pre-JSON Format 3 YAML caches (`*-extended-cache.yaml(.gz)`) are **not supported** and are explicitly rejected — existing pre-JSON caches must be regenerated with `rosdistro` `extended_cache_refactor` @ `b401eecc`+. (`index-v4.yaml` remains YAML; auto-derivation maps `*-cache.yaml.gz` → `*-extended-cache.json.zst` and `*-cache.yaml` → `*-extended-cache.json`.)
+> **Format 3 Clean Break (`.json` / `.json.gz`, Colocated Shape A)**: Format 3 extended caches use the **repository-centric colocated schema** (`repositories.<repo>.{distribution, metadata, packages, source_failure}`, required RFC-3339 UTC `generated_at`, top-level `release_platforms` / `tags`, `readme_filename` / `contributing_filename`, and structured `truncation` without leading underscores) and are strictly **JSON** or **gzip-compressed JSON** (`.json` / `.json.gz`, standard RFC 1952 gzip). Pre-JSON Format 3 YAML caches (`*-extended-cache.yaml(.gz)`) and legacy `.json.zst` caches are **not supported** and are explicitly rejected. (`index-v4.yaml` remains YAML; auto-derivation maps `*-cache.yaml.gz` → `*-extended-cache.json.gz` and `*-cache.yaml` → `*-extended-cache.json`.)
 
 This repository contains **two independent, contract-identical implementations** — **Rust (`rust/`)** and **Python (`python/`)** — verified against a single canonical contract, Draft 2020-12 JSON Schema, offline golden fixtures, and black-box conformance/benchmark harness (`shared/`).
 
@@ -10,7 +10,7 @@ This repository contains **two independent, contract-identical implementations**
 
 - **[`COMPARISON.md`](COMPARISON.md)** — Independent v2 forensic audit, 5-suite conformance parity, 3,000-package `.json.zst` benchmark results (including v1 `.yaml.gz` vs. v2 `.json.zst` evolution), side-by-side search quality analysis, and production recommendation.
 - **[`DECISIONS.md`](DECISIONS.md)** — Master architectural decision log (`DEC-BASE-*`, `DEC-M0-*`, `DEC-PY-001..015`, `DEC-RS-001..016`) and cross-implementation divergence review callouts.
-- **[`V3_CACHE_WISHLIST.md`](V3_CACHE_WISHLIST.md)** — Upstream `rosdistro#209` wishlist tracking (9 of 12 items shipped in `b401eecc`; 3 open).
+- **[`V3_CACHE_WISHLIST.md`](V3_CACHE_WISHLIST.md)** — Upstream `rosdistro#209` / `rosdistro#221` wishlist tracking (11 of 12 items shipped; only package-level `.md`/`.rst` doc fallback remains open).
 - **[`shared/mcp_contract.md`](shared/mcp_contract.md)** — Single source of truth for CLI flags, Format 3 extraction, pagination, HTTP ops, and the 13-tool / 7-resource / 3-prompt MCP surface.
 
 ---
@@ -24,19 +24,19 @@ distro_mcp/
 ├── DECISIONS.md                           # Master architecture & implementation decision log
 ├── V3_CACHE_WISHLIST.md                   # Upstream rosdistro#209 status & remaining requests
 ├── shared/
-│   ├── rosdistro_cache_3.schema.json      # Canonical Draft 2020-12 Format 3 schema (b401eecc)
+│   ├── rosdistro_cache_3.schema.json      # Canonical Draft 2020-12 Format 3 schema (rosdistro#221)
 │   ├── mcp_contract.md                    # Canonical CLI, HTTP, pagination, and MCP specification
-│   ├── fixtures/                          # 5-distro .json/.json.zst fixtures, 9 invalid fixtures, golden_expected.json, 3k generator
+│   ├── fixtures/                          # 5-distro .json/.json.gz fixtures, 10 invalid fixtures, golden_expected.json, 3k generator
 │   └── conformance/
 │       ├── run_conformance.py             # Black-box 5-suite conformance harness (HTTP, stdio, reload, prebuild, validate)
 │       └── run_benchmark.py               # Black-box 3,000-pkg startup, RSS, 6-tool latency, and search relevance benchmark
-├── rust/                                  # Rust implementation (rmcp + axum + Tantivy + quick-xml + zstd + distroless)
+├── rust/                                  # Rust implementation (rmcp + axum + Tantivy + quick-xml + flate2 + distroless)
 │   ├── Cargo.toml / Cargo.lock
 │   ├── Dockerfile / .dockerignore
 │   ├── schemas/rosdistro_cache_3.schema.json
-│   ├── src/                               # 18 modules (8,687 LOC; incl. cache_format.rs, plugin_xml.rs)
+│   ├── src/                               # 18 modules (incl. cache_format.rs, plugin_xml.rs)
 │   └── tests/                             # 5 integration test suites (15 total tests)
-└── python/                                # Python implementation (mcp 2.x + Starlette/Uvicorn + SQLite FTS5 + catkin_pkg + zstandard)
+└── python/                                # Python implementation (mcp 2.x + Starlette/Uvicorn + SQLite FTS5 + catkin_pkg + stdlib gzip)
     ├── pyproject.toml
     ├── Dockerfile / .dockerignore
     ├── src/rosdistro_mcp/                 # 14 modules (5,874 LOC) + bundled schema
@@ -77,12 +77,12 @@ cargo build --release --manifest-path rust/Cargo.toml
 
 ### Strict Schema Validation (`--validate-only`)
 ```bash
-# Validate all Format 3 .json / .json.zst caches in a local directory
+# Validate all Format 3 .json / .json.gz caches in a local directory
 ./rust/target/release/rosdistro-mcp --validate-only --cache-dir shared/fixtures
 
-# Validate specific Format 3 files (legacy .yaml/.yaml.gz caches are rejected non-zero)
+# Validate specific Format 3 files (legacy .yaml/.yaml.gz and .json.zst caches are rejected non-zero)
 ./rust/target/release/rosdistro-mcp --validate-only shared/fixtures/rolling-extended-cache.json
-./rust/target/release/rosdistro-mcp --validate-only shared/fixtures/humble-extended-cache.json.zst
+./rust/target/release/rosdistro-mcp --validate-only shared/fixtures/humble-extended-cache.json.gz
 ```
 
 ### Prebuild & Instant Mmap Startup (`--prebuild` / `--prebuilt-path`)
@@ -139,7 +139,7 @@ python/.venv/bin/pip install -e "python[dev]"
 ```bash
 python/.venv/bin/rosdistro-mcp --validate-only --cache-dir shared/fixtures
 python/.venv/bin/rosdistro-mcp --validate-only shared/fixtures/rolling-extended-cache.json
-python/.venv/bin/rosdistro-mcp --validate-only shared/fixtures/humble-extended-cache.json.zst
+python/.venv/bin/rosdistro-mcp --validate-only shared/fixtures/humble-extended-cache.json.gz
 ```
 
 ### Prebuild & Fast SQLite FTS5 Startup (`--prebuild` / `--prebuilt-path`)
@@ -204,29 +204,29 @@ shared/conformance/.venv/bin/python shared/conformance/run_conformance.py \
   --server-cmd python/.venv/bin/rosdistro-mcp
 ```
 
-### 3,000-Package `.json.zst` Apples-to-Apples Benchmark
+### 3,000-Package `.json.gz` Apples-to-Apples Benchmark
 ```bash
-# 1. Generate and strictly validate one shared 3,000-package .json.zst (window_log=27) dataset
+# 1. Generate and strictly validate one shared 3,000-package .json.gz (colocated Shape A) dataset
 shared/conformance/.venv/bin/python shared/fixtures/generate_scaled_fixtures.py \
-  --output-dir /tmp/distro_mcp_bench_v2_3k --packages-per-distro 1000 --validate
+  --output-dir /tmp/distro_mcp_bench_v3_3k --packages-per-distro 1000 --validate
 
 # 2. Benchmark sequentially with identical iterations across 6 MCP tools
 shared/conformance/.venv/bin/python shared/conformance/run_benchmark.py \
   --server-cmd python/.venv/bin/rosdistro-mcp \
-  --scaled-dir /tmp/distro_mcp_bench_v2_3k --packages-per-distro 1000 --iterations 100 \
-  --output /tmp/bench_v2_python.json
+  --scaled-dir /tmp/distro_mcp_bench_v3_3k --packages-per-distro 1000 --iterations 100 \
+  --output /tmp/bench_v3_python.json
 
 shared/conformance/.venv/bin/python shared/conformance/run_benchmark.py \
   --server-cmd rust/target/release/rosdistro-mcp \
-  --scaled-dir /tmp/distro_mcp_bench_v2_3k --packages-per-distro 1000 --iterations 100 \
-  --output /tmp/bench_v2_rust.json
+  --scaled-dir /tmp/distro_mcp_bench_v3_3k --packages-per-distro 1000 --iterations 100 \
+  --output /tmp/bench_v3_rust.json
 ```
 
 ---
 
 ## Host Docker Build & Run Commands
 
-Both implementations provide multi-stage, non-root production `Dockerfile`s defaulting to `ROSDISTRO_MCP_HOST=0.0.0.0` and `ROSDISTRO_MCP_PORT=8000` (mounted cache directories must contain Format 3 `.json` / `.json.zst` caches generated by `rosdistro` `extended_cache_refactor` @ `b401eecc`+):
+Both implementations provide multi-stage, non-root production `Dockerfile`s defaulting to `ROSDISTRO_MCP_HOST=0.0.0.0` and `ROSDISTRO_MCP_PORT=8000` (mounted cache directories must contain Format 3 `.json` / `.json.gz` colocated caches generated by `rosdistro#221`+):
 
 ```bash
 # Rust (rust:1-slim-bookworm -> gcr.io/distroless/cc-debian12:nonroot)

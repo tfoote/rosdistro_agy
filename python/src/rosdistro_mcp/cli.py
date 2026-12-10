@@ -48,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--cache-dir",
         type=Path,
         default=None,
-        help="Local directory containing <distro>-extended-cache.json(.zst) files.",
+        help="Local directory containing <distro>-extended-cache.json(.gz) files.",
     )
     parser.add_argument(
         "--index-url",

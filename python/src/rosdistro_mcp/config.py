@@ -115,21 +115,21 @@ def infer_python_version(
 
 
 def is_format3_json_path(url_or_path: str) -> bool:
-    """Return True iff the path component ends with .json or .json.zst."""
+    """Return True iff the path component ends with .json or .json.gz."""
     path = urlsplit(url_or_path).path.lower()
-    return path.endswith(".json") or path.endswith(".json.zst")
+    return path.endswith(".json") or path.endswith(".json.gz")
 
 
 def derive_extended_cache_url(distribution_cache_url: str) -> str:
-    """Derive Format 3 JSON/zstd extended cache URL from distribution_cache per contract §1.2."""
+    """Derive Format 3 JSON/gzip extended cache URL from distribution_cache per contract §1.2."""
     parts = urlsplit(distribution_cache_url)
     path = parts.path
     if path.endswith("-cache.yaml.gz"):
-        new_path = path[: -len("-cache.yaml.gz")] + "-extended-cache.json.zst"
+        new_path = path[: -len("-cache.yaml.gz")] + "-extended-cache.json.gz"
     elif path.endswith("-cache.yaml"):
         new_path = path[: -len("-cache.yaml")] + "-extended-cache.json"
     elif path.endswith(".yaml.gz"):
-        new_path = path[: -len(".yaml.gz")] + "-extended.json.zst"
+        new_path = path[: -len(".yaml.gz")] + "-extended.json.gz"
     elif path.endswith(".yaml"):
         new_path = path[: -len(".yaml")] + "-extended.json"
     else:

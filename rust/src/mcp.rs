@@ -294,7 +294,7 @@ struct SearchReposArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct GetRepoArgs {
-    /// Exact repository name from the distribution file (or `failed_source_repos`).
+    /// Exact repository name from the distribution catalog (including `source_failure`-only repos).
     repo: String,
     /// Target ROS distribution name (defaults to `rolling` if loaded).
     #[serde(default)]

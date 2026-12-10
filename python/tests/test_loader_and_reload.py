@@ -1,7 +1,8 @@
-"""Tests for Format 3 JSON+zstd cache discovery, index filtering, local refresh, HTTP ETag polling, and corrupt reload resilience."""
+"""Tests for Format 3 JSON+gzip cache discovery, index filtering, local refresh, HTTP ETag polling, and corrupt reload resilience."""
 
 from __future__ import annotations
 
+import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -10,7 +11,6 @@ import threading
 from typing import Any
 
 import pytest
-import zstandard
 
 from rosdistro_mcp.config import ServerConfig
 from rosdistro_mcp.loader import CacheSourceLoader
@@ -18,13 +18,12 @@ from rosdistro_mcp.state import AppState
 from rosdistro_mcp.validation import CacheValidationError, SchemaValidator
 
 
-def _compress_zstd(raw: bytes) -> bytes:
-    params = zstandard.ZstdCompressionParameters.from_level(3, enable_ldm=True, window_log=27)
-    return zstandard.ZstdCompressor(compression_params=params).compress(raw)
+def _compress_gzip(raw: bytes) -> bytes:
+    return gzip.compress(raw, compresslevel=9, mtime=0)
 
 
 def test_cache_dir_deduplication_and_distro_filtering(fixtures_dir: Path, tmp_path: Path) -> None:
-    # rolling has BOTH .json and .json.zst -> must load once
+    # rolling has BOTH .json and .json.gz -> must load once
     cfg = ServerConfig(cache_dir=fixtures_dir)
     loader = CacheSourceLoader(cfg, SchemaValidator())
     res = loader.load_all(force=True)
@@ -78,19 +77,26 @@ def test_index_default_active_ros2_filtering_and_local_hot_reload(fixtures_dir: 
 
         # Valid edit -> hot reload to gen 2
         doc = json.loads(target.read_text(encoding="utf-8"))
-        doc["distribution_file"]["repositories"]["local_new_pkg"] = {
-            "source": {"type": "git", "url": "https://github.com/org/local_new_pkg.git", "version": "main"},
-            "status": "maintained",
-        }
-        doc["source_repo_resources"]["local_new_pkg"] = {
-            "_ref": "9" * 40,
-            "local_new_pkg": {
-                "package_path": "",
-                "package.xml": (
-                    '<?xml version="1.0"?><package format="2"><name>local_new_pkg</name>'
-                    "<version>1.0.0</version><description>Added locally</description>"
-                    '<maintainer email="dev@example.org">Dev</maintainer><license>Apache-2.0</license></package>'
-                ),
+        doc["generated_at"] = "2026-12-01T01:00:00Z"
+        doc["repositories"]["local_new_pkg"] = {
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/org/local_new_pkg.git", "version": "main"},
+                "status": "maintained",
+            },
+            "metadata": {
+                "ref": "9" * 40,
+            },
+            "packages": {
+                "local_new_pkg": {
+                    "source": {
+                        "package_path": "",
+                        "package.xml": (
+                            '<?xml version="1.0"?><package format="2"><name>local_new_pkg</name>'
+                            "<version>1.0.0</version><description>Added locally</description>"
+                            '<maintainer email="dev@example.org">Dev</maintainer><license>Apache-2.0</license></package>'
+                        ),
+                    }
+                }
             },
         }
         target.write_text(json.dumps(doc), encoding="utf-8")
@@ -147,6 +153,9 @@ def test_http_etag_polling_reload_and_recovery(fixtures_dir: Path) -> None:
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("ETag", etag)
+            # Simulate a CDN/server that adds Content-Encoding: gzip on .json.gz (httpx auto-decompresses!)
+            if name == "jazzy-extended-cache.json.gz":
+                self.send_header("Content-Encoding", "gzip")
             self.end_headers()
             self.wfile.write(body)
 
@@ -166,10 +175,10 @@ def test_http_etag_polling_reload_and_recovery(fixtures_dir: Path) -> None:
             assert any(r["inm"] for r in requests_seen)
 
         # Corrupt rolling cache -> rejected, keeps gen 1, surfaces error
-        corrupt = _compress_zstd((fixtures_dir / "invalid" / "extra_top_level_key.json").read_bytes())
+        corrupt = _compress_gzip((fixtures_dir / "invalid" / "extra_top_level_key.json").read_bytes())
         with lock:
-            files["rolling-extended-cache.json.zst"] = corrupt
-            etags["rolling-extended-cache.json.zst"] = '"v2-corrupt"'
+            files["rolling-extended-cache.json.gz"] = corrupt
+            etags["rolling-extended-cache.json.gz"] = '"v2-corrupt"'
         assert state.refresh_once() is False
         _, r_err = state.readyz_payload()
         assert r_err["snapshot_generation"] == 1
@@ -178,11 +187,11 @@ def test_http_etag_polling_reload_and_recovery(fixtures_dir: Path) -> None:
 
         # Recover with updated valid cache -> swaps to gen 2
         rolling_doc = json.loads((fixtures_dir / "rolling-extended-cache.json").read_text(encoding="utf-8"))
-        rolling_doc["source_repo_resources"]["slam_toolbox"]["_stars"] = 9999
-        good_zst = _compress_zstd(json.dumps(rolling_doc).encode("utf-8"))
+        rolling_doc["repositories"]["slam_toolbox"]["metadata"]["stars"] = 9999
+        good_gz = _compress_gzip(json.dumps(rolling_doc).encode("utf-8"))
         with lock:
-            files["rolling-extended-cache.json.zst"] = good_zst
-            etags["rolling-extended-cache.json.zst"] = '"v3-good"'
+            files["rolling-extended-cache.json.gz"] = good_gz
+            etags["rolling-extended-cache.json.gz"] = '"v3-good"'
         assert state.refresh_once() is True
         _, r_ok = state.readyz_payload()
         assert r_ok["snapshot_generation"] == 2

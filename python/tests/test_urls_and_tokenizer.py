@@ -93,8 +93,10 @@ def test_synthesize_urls_hosts_and_ros_versions() -> None:
 def test_doc_filename_and_iface_short_names() -> None:
     assert infer_doc_filename("readme", "# Title\nHello", "package") == "README.md"
     assert infer_doc_filename("readme", ".. note::\n   RST", "repo_root") == "README.rst"
+    assert infer_doc_filename("readme", "# Markdown lookalike", "repo_root", "README.rst") == "README.rst"
     assert infer_doc_filename("contributing", "# Contributing", "repo_root") == "CONTRIBUTING.md"
     assert infer_doc_filename("contributing", "See `link`_ for details\n", "repo_root") == "CONTRIBUTING.rst"
+    assert infer_doc_filename("contributing", "# Contributing", "repo_root", "CONTRIBUTING.rst") == "CONTRIBUTING.rst"
     assert infer_doc_filename("changelog", "1.0.0", "package") == "CHANGELOG.rst"
 
     assert short_iface_name("msg", "msg/LaserScan.msg") == "LaserScan"
@@ -107,20 +109,21 @@ def test_doc_filename_and_iface_short_names() -> None:
 
 
 def test_index_url_derivation_and_default_distro() -> None:
-    assert derive_extended_cache_url("jazzy-cache.yaml.gz") == "jazzy-extended-cache.json.zst"
+    assert derive_extended_cache_url("jazzy-cache.yaml.gz") == "jazzy-extended-cache.json.gz"
     assert derive_extended_cache_url("jazzy-cache.yaml?token=abc") == "jazzy-extended-cache.json?token=abc"
-    assert derive_extended_cache_url("custom.yaml.gz?v=1") == "custom-extended.json.zst?v=1"
+    assert derive_extended_cache_url("custom.yaml.gz?v=1") == "custom-extended.json.gz?v=1"
     assert derive_extended_cache_url("custom.yaml") == "custom-extended.json"
     assert derive_extended_cache_url("raw_cache?x=1") == "raw_cache-extended?x=1"
 
     assert is_format3_json_path("rolling-extended-cache.json") is True
-    assert is_format3_json_path("rolling-extended-cache.json.zst?token=1") is True
+    assert is_format3_json_path("rolling-extended-cache.json.gz?token=1") is True
+    assert is_format3_json_path("rolling-extended-cache.json.zst") is False
     assert is_format3_json_path("rolling-extended-cache.yaml.gz") is False
     assert is_format3_json_path("rolling-extended-cache.yaml") is False
 
     assert (
-        resolve_relative_url("https://example.org/rosdistro/index-v4.yaml?ref=main", "jazzy-extended-cache.json.zst")
-        == "https://example.org/rosdistro/jazzy-extended-cache.json.zst?ref=main"
+        resolve_relative_url("https://example.org/rosdistro/index-v4.yaml?ref=main", "jazzy-extended-cache.json.gz")
+        == "https://example.org/rosdistro/jazzy-extended-cache.json.gz?ref=main"
     )
     assert resolve_default_distro(["humble", "jazzy", "rolling"]) == "rolling"
     assert resolve_default_distro(["humble", "jazzy"]) == "jazzy"

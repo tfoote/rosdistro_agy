@@ -625,6 +625,7 @@
           "repo": "common_interfaces"
         }
       },
+      "last_updated": "2026-12-01T00:00:00Z",
       "launch_summary_count": 8,
       "package_count": 26,
       "packages": {
@@ -4274,6 +4275,7 @@
       "has_rosdep": false,
       "interface_definition_count": 0,
       "interface_details": {},
+      "last_updated": "2025-01-01T00:00:00Z",
       "launch_summary_count": 0,
       "package_count": 1,
       "packages": {
@@ -4996,6 +4998,7 @@
           "repo": "common_interfaces"
         }
       },
+      "last_updated": "2026-12-01T00:00:00Z",
       "launch_summary_count": 8,
       "package_count": 26,
       "packages": {
@@ -8645,6 +8648,7 @@
       "has_rosdep": false,
       "interface_definition_count": 0,
       "interface_details": {},
+      "last_updated": "2025-01-01T00:00:00Z",
       "launch_summary_count": 0,
       "package_count": 1,
       "packages": {
@@ -9372,6 +9376,7 @@
           "repo": "common_interfaces"
         }
       },
+      "last_updated": "2026-12-01T00:00:00Z",
       "launch_summary_count": 8,
       "package_count": 27,
       "packages": {

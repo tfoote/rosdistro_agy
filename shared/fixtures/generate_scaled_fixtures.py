@@ -1,29 +1,24 @@
 #!/usr/bin/env python3
-"""Generate a schema-valid scaled ROS Distro Format 3 JSON + zstd extended cache dataset.
+"""Generate a schema-valid scaled ROS Distro Format 3 JSON + gzip colocated extended cache dataset.
 
 By default generates 1,000 packages per distro across humble, jazzy, and rolling
-(3,000 total packages) compressed with Zstandard (enable_ldm=True, window_log=27)
-into the requested --output-dir.
+(3,000 total packages) compressed with gzip into the requested --output-dir.
 """
 
 import argparse
+import gzip
 import json
 from pathlib import Path
 import random
 import time
 
 import yaml
-import zstandard
 
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "rosdistro_cache_3.schema.json"
-ZSTD_WINDOW_LOG = 27
 
 
-def compress_zstd(data_bytes: bytes) -> bytes:
-    params = zstandard.ZstdCompressionParameters.from_level(
-        3, enable_ldm=True, window_log=ZSTD_WINDOW_LOG
-    )
-    return zstandard.ZstdCompressor(compression_params=params).compress(data_bytes)
+def compress_gzip(data_bytes: bytes) -> bytes:
+    return gzip.compress(data_bytes, compresslevel=9, mtime=0)
 
 
 DOMAINS = [
@@ -175,7 +170,7 @@ def make_config():
 
 
 def build_scaled_rosdep(ubuntu_codename: str) -> dict:
-    ts = "2026-12-01T00:00:00+00:00"
+    ts = "2026-12-01T00:00:00Z"
     keys = {
         "eigen": {
             "raw": {"ubuntu": ["libeigen3-dev"], "debian": ["libeigen3-dev"]},
@@ -306,7 +301,7 @@ def build_scaled_rosdep(ubuntu_codename: str) -> dict:
             },
         }
     return {
-        "_last_update_time": ts,
+        "last_update_time": ts,
         "sources": [
             "https://raw.githubusercontent.com/ros/rosdistro/master/rosdep/base.yaml",
             "https://raw.githubusercontent.com/ros/rosdistro/master/rosdep/python.yaml",
@@ -355,8 +350,6 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
     minor_offset = {"humble": 0, "jazzy": 1, "rolling": 2}.get(distro, 3)
 
     repositories: dict[str, dict] = {}
-    release_resources: dict[str, dict] = {}
-    source_repo_resources: dict[str, dict] = {}
     pkg_count = 0
 
     def add_repo_and_packages(
@@ -373,33 +366,35 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
     ):
         nonlocal pkg_count
         ref = (f"4444{repo_name.encode().hex()}" + "b" * 40)[:40]
-        repo_entry: dict = {
+        dist_entry: dict = {
             "source": {"type": "git", "url": url, "version": branch},
             "status": repo_status,
         }
         if released:
-            repo_entry["release"] = {
+            dist_entry["release"] = {
                 "packages": [p["name"] for p in pkgs],
                 "tags": {"release": "release/{distro}/{package}/{version}"},
                 "url": url.replace(".git", "-release.git"),
                 "version": f"{pkgs[0]['version']}-1",
             }
-        repositories[repo_name] = repo_entry
 
-        src_entry: dict = {
-            "_ref": ref,
-            "_stars": stars,
-            "_description": repo_desc,
-            "_tags": tags,
-            "_last_commit_time": last_commit,
-            "_last_update_time": "2026-11-30T23:00:00Z",
-            "_readme": (
+        meta_entry: dict = {
+            "ref": ref,
+            "stars": stars,
+            "description": repo_desc,
+            "tags": tags,
+            "last_commit_time": last_commit,
+            "last_update_time": "2026-11-30T23:00:00Z",
+            "readme": (
                 f"# {repo_name}\n\n{repo_desc}\n\n"
                 + "Detailed documentation, launch instructions, and ROS 2 architectural notes for automated benchmarking.\n" * 4
             ),
-            "_contributing": f"# Contributing to {repo_name}\n\nRun colcon test before opening pull requests.\n",
+            "readme_filename": "README.md",
+            "contributing": f"# Contributing to {repo_name}\n\nRun colcon test before opening pull requests.\n",
+            "contributing_filename": "CONTRIBUTING.md",
         }
 
+        packages_entry: dict[str, dict] = {}
         single_pkg = len(pkgs) == 1
         for p in pkgs:
             if pkg_count >= packages_per_distro:
@@ -432,9 +427,7 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                 "CHANGELOG.rst": changelog_str,
             }
             if p.get("truncated"):
-                rel_pkg_entry["_truncation"] = {"README.md": {"kept_lines": 100, "total_lines": 180}}
-            if released:
-                release_resources[pkg_name] = rel_pkg_entry
+                rel_pkg_entry["truncation"] = {"README.md": {"kept_lines": 100, "total_lines": 180}}
 
             msgs = [f"msg/{x}" for x in p.get("msgs", [])]
             srvs = [f"srv/{x}" for x in p.get("srvs", [])]
@@ -481,18 +474,22 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
                 "srv_definitions": srv_defs,
                 "action_definitions": act_defs,
                 "launch_summaries": launch_sums,
+                "plugin_definitions": p["plugin_xml"] if p.get("plugin_xml") else {},
             }
-            if p.get("plugin_xml"):
-                src_pkg_entry["plugin_definitions"] = p["plugin_xml"]
-            else:
-                src_pkg_entry["plugin_definitions"] = {}
             if p.get("truncated"):
-                src_pkg_entry["_truncation"] = {"README.md": {"kept_lines": 100, "total_lines": 180}}
+                src_pkg_entry["truncation"] = {"README.md": {"kept_lines": 100, "total_lines": 180}}
 
-            # Strictly canonical package name key per Item #4!
-            src_entry[pkg_name] = src_pkg_entry
+            pkg_colocated: dict[str, dict] = {}
+            if released:
+                pkg_colocated["release"] = rel_pkg_entry
+            pkg_colocated["source"] = src_pkg_entry
+            packages_entry[pkg_name] = pkg_colocated
 
-        source_repo_resources[repo_name] = src_entry
+        repositories[repo_name] = {
+            "distribution": dist_entry,
+            "metadata": meta_entry,
+            "packages": packages_entry,
+        }
 
     anchor_repos = [
         (
@@ -943,38 +940,35 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
             repo_status="maintained" if repo_idx % 17 != 0 else "developed",
         )
 
+    repositories["broken_scaled_repo"] = {
+        "packages": {},
+        "source_failure": {
+            "url": "https://github.com/example-broken/broken_scaled_repo.git",
+            "version": "main",
+            "failed_at": "2026-11-30T23:05:00Z",
+            "permanent": True,
+            "error": "HTTP Error 404: Not Found",
+        },
+    }
+
     cache_doc = {
         "type": "cache",
         "version": 3,
         "name": distro,
+        "generated_at": "2026-12-01T00:00:00Z",
         "distribution_type": "ros2",
         "distribution_status": "rolling" if is_rolling else "active",
         "python_version": 3,
+        "release_platforms": {"ubuntu": [ubuntu_codename]},
         "config": make_config(),
-        "distribution_file": {
-            "type": "distribution",
-            "version": 2,
-            "release_platforms": {"ubuntu": [ubuntu_codename]},
-            "repositories": repositories,
-        },
-        "release_resources": release_resources,
-        "source_repo_resources": source_repo_resources,
-        "failed_source_repos": {
-            "broken_scaled_repo": {
-                "url": "https://github.com/example-broken/broken_scaled_repo.git",
-                "version": "main",
-                "failed_at": "2026-11-30T23:05:00Z",
-                "permanent": True,
-                "error": "HTTP Error 404: Not Found",
-            }
-        },
+        "repositories": repositories,
         "rosdep_resources": build_scaled_rosdep(ubuntu_codename),
     }
 
     index_entry = {
         "distribution": [f"{distro}/distribution.yaml"],
         "distribution_cache": f"{distro}-cache.yaml.gz",
-        "extended_distribution_cache": f"{distro}-extended-cache.json.zst",
+        "extended_distribution_cache": f"{distro}-extended-cache.json.gz",
         "distribution_status": "rolling" if is_rolling else "active",
         "distribution_type": "ros2",
         "python_version": 3,
@@ -983,7 +977,7 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate scaled Format 3 JSON+zstd benchmark fixtures.")
+    parser = argparse.ArgumentParser(description="Generate scaled Format 3 JSON+gzip colocated benchmark fixtures.")
     parser.add_argument("--output-dir", required=True, help="Directory to write generated fixtures.")
     parser.add_argument("--packages-per-distro", type=int, default=1000, help="Packages per distro (default: 1000).")
     parser.add_argument(
@@ -1025,16 +1019,13 @@ def main():
             ensure_ascii=False,
             allow_nan=False,
         ).encode("utf-8")
-        out_file = out_dir / f"{distro}-extended-cache.json.zst"
-        out_file.write_bytes(compress_zstd(json_bytes))
-        pkg_n = sum(
-            len([k for k in v.keys() if not k.startswith("_")])
-            for v in cache_doc["source_repo_resources"].values()
-        )
+        out_file = out_dir / f"{distro}-extended-cache.json.gz"
+        out_file.write_bytes(compress_gzip(json_bytes))
+        pkg_n = sum(len(v.get("packages") or {}) for v in cache_doc["repositories"].values())
         total_pkgs += pkg_n
         print(
             f"Generated {out_file.name}: {pkg_n} pkgs, "
-            f"{len(cache_doc['distribution_file']['repositories'])} repos, "
+            f"{len(cache_doc['repositories'])} repos, "
             f"{out_file.stat().st_size / 1024:.1f} KiB (.json {len(json_bytes) / 1024:.1f} KiB)"
         )
 

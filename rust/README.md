@@ -5,12 +5,12 @@ High-performance, 100% offline-capable **ROS Distro Format 3 Extended Cache MCP 
 ## Highlights
 
 - **100% Self-Contained**: Never makes external HTTP calls to GitHub, GitLab, `rosdep`, PyPI, or Debian at index or query time (only `--index-url` polling uses HTTP when pointed at a remote `index-v4.yaml`).
-- **Format 3 JSON + Zstandard Wire Format**: Natively ingests `<distro>-extended-cache.json` and `<distro>-extended-cache.json.zst` (streaming `zstd` decompression with `window_log >= 27` / 128 MiB LDM window directly into `serde_json`), rejecting legacy Format 3 YAML caches cleanly. `serde-saphyr` is retained strictly for `index-v4.yaml`.
+- **Format 3 JSON + Gzip Colocated Wire Format**: Natively ingests `<distro>-extended-cache.json` and `<distro>-extended-cache.json.gz` (streaming `flate2::read::MultiGzDecoder` decompression directly into `serde_json`) using the repository-centric colocated schema (`rosdistro#221`), rejecting legacy Format 3 YAML and `.json.zst` caches cleanly. `serde-saphyr` is retained strictly for `index-v4.yaml`.
 - **Strict Draft 2020-12 Schema Validation**: Embeds `rosdistro_cache_3.schema.json` verbatim (overridable via `--schema-path`) and validates every parsed JSON payload via `jsonschema` (Draft 2020-12, offline-only) before indexing.
 - **Native `quick-xml` Parsers**:
   - REP-127 / REP-140 / REP-149 `package.xml` streaming parser + recursive-descent condition evaluator (`$ROS_DISTRO`, `$ROS_VERSION`, `$ROS_PYTHON_VERSION`) achieving 100% parity with `catkin_pkg`.
   - Pluginlib XML parser (`<library>` and `<class_libraries><library>`) for `plugin_definitions`.
-- **Deep Format 3 Catalog Coverage**: Indexes interface definitions (`msg_definitions`, `srv_definitions`, `action_definitions`), structured `launch_summaries`, parsed `plugin_classes`, structured `_truncation` line counts (`kept_lines` / `total_lines`), self-describing distribution metadata (`distribution_type`, `distribution_status`, `python_version`), and `rosdep_resources` with exact `*` wildcard OS/version resolution.
+- **Deep Format 3 Catalog Coverage**: Indexes interface definitions (`msg_definitions`, `srv_definitions`, `action_definitions`), structured `launch_summaries`, parsed `plugin_classes`, structured `truncation` line counts (`kept_lines` / `total_lines`), exact repo-root `readme_filename` / `contributing_filename` URLs, self-describing distribution metadata (`distribution_type`, `distribution_status`, `python_version`, `generated_at`), and `rosdep_resources` with exact `*` wildcard OS/version resolution.
 - **Tantivy BM25 + ROS-Aware Ranking**: Custom `RosTextTokenizer` (`CamelCase`, `snake_case`, `kebab-case`, `::` namespaces, slashes, dots, ASCII folding) + ROS quality blending (`released`, `dependants_count`, `stars`, `last_commit_time` decay, `core_tier`, deprecation penalty) across 5 dedicated per-distro indexes (`packages`, `interfaces`, `repos`, `plugins`, `rosdeps`) behind a clean `SearchBackend` trait.
 - **Zero-Downtime Hot Reload**: Lock-free `ArcSwap` snapshot swapping with HTTP `ETag`/`Last-Modified` (`304 Not Modified`) polling and local `mtime` + `SHA-256` watching. Corrupt reloads are rejected while keeping the last known-good snapshot live and surfacing diagnostics on `/readyz`.
 - **Fast `--prebuild` Artifacts (Format V2)**: Serializes `CatalogSnapshot` via `postcard` + `zstd` alongside mmap-backed Tantivy `MmapDirectory` indexes for sub-20ms cold boot.
@@ -35,7 +35,7 @@ cargo build --release
   --cache-dir ../shared/fixtures
 ```
 
-Discovers `<distro>-extended-cache.json` and `<distro>-extended-cache.json.zst` (preferring `.json` when both exist).
+Discovers `<distro>-extended-cache.json` and `<distro>-extended-cache.json.gz` (preferring `.json` when both exist).
 
 ### Serve from an `index-v4.yaml` URL with Background Polling
 
@@ -80,13 +80,13 @@ All logs are written strictly to `stderr`; `stdout` carries only newline-delimit
 ### Strict Contract Validation (`--validate-only`)
 
 ```bash
-# Validate a directory of Format 3 caches (.json / .json.zst)
+# Validate a directory of Format 3 caches (.json / .json.gz)
 ./target/release/rosdistro-mcp --validate-only --cache-dir ../shared/fixtures
 
 # Validate specific cache files
 ./target/release/rosdistro-mcp --validate-only \
   ../shared/fixtures/rolling-extended-cache.json \
-  ../shared/fixtures/humble-extended-cache.json.zst
+  ../shared/fixtures/humble-extended-cache.json.gz
 ```
 
 ## MCP Surface

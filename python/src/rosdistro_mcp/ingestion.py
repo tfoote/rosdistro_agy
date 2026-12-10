@@ -201,28 +201,20 @@ def _extract_truncation(entry: Any) -> tuple[bool, int | None, int | None]:
     return False, None, None
 
 
-def _merge_distribution_file(dist_file: dict[str, Any] | list[Any]) -> tuple[dict[str, Any], dict[str, list[str]]]:
-    """Merge repositories and release_platforms from object or array distribution_file."""
-    entries = dist_file if isinstance(dist_file, list) else [dist_file]
-    repositories: dict[str, Any] = {}
+def _normalize_release_platforms(raw_plats: Any) -> dict[str, list[str]]:
+    """Normalize top-level Format 3 `release_platforms` mapping into `{os_name: [codename, ...]}`."""
     release_platforms: dict[str, list[str]] = {}
-    for entry in entries:
-        if not isinstance(entry, dict):
+    if not isinstance(raw_plats, dict):
+        return release_platforms
+    for os_name, codenames in raw_plats.items():
+        if not isinstance(codenames, list):
             continue
-        repos = entry.get("repositories")
-        if isinstance(repos, dict):
-            repositories.update(repos)
-        plats = entry.get("release_platforms")
-        if isinstance(plats, dict):
-            for os_name, codenames in plats.items():
-                if not isinstance(codenames, list):
-                    continue
-                existing = release_platforms.setdefault(str(os_name), [])
-                for code in codenames:
-                    c_str = str(code)
-                    if c_str not in existing:
-                        existing.append(c_str)
-    return repositories, release_platforms
+        existing = release_platforms.setdefault(str(os_name), [])
+        for code in codenames:
+            c_str = str(code)
+            if c_str not in existing:
+                existing.append(c_str)
+    return release_platforms
 
 
 def _build_config_summary(config: dict[str, Any]) -> dict[str, Any]:
@@ -481,18 +473,22 @@ def ingest_distro_cache(
 
     config = cache_data.get("config") or {}
     config_summary = _build_config_summary(config)
-    repositories, release_platforms = _merge_distribution_file(cache_data["distribution_file"])
-    rel_res: dict[str, Any] = cache_data.get("release_resources") or {}
-    src_repos: dict[str, Any] = cache_data.get("source_repo_resources") or {}
-    failed_repos: dict[str, Any] = cache_data.get("failed_source_repos") or {}
+    release_platforms = _normalize_release_platforms(cache_data.get("release_platforms"))
+    repositories: dict[str, Any] = cache_data.get("repositories") or {}
     rosdep_res = cache_data.get("rosdep_resources")
 
-    update_times = [
-        str(r_data["_last_update_time"])
-        for r_data in src_repos.values()
-        if isinstance(r_data, dict) and r_data.get("_last_update_time")
-    ]
-    last_updated = max(update_times) if update_times else loaded_at
+    raw_generated_at = cache_data.get("generated_at")
+    if isinstance(raw_generated_at, str) and raw_generated_at.strip():
+        last_updated = raw_generated_at.strip()
+    else:
+        update_times = [
+            str(r_entry["metadata"]["last_update_time"])
+            for r_entry in repositories.values()
+            if isinstance(r_entry, dict)
+            and isinstance(r_entry.get("metadata"), dict)
+            and r_entry["metadata"].get("last_update_time")
+        ]
+        last_updated = max(update_times) if update_times else loaded_at
 
     cond_ctx = {
         "ROS_DISTRO": effective_name,
@@ -500,41 +496,107 @@ def ingest_distro_cache(
         "ROS_PYTHON_VERSION": str(py_ver),
     }
 
+    # Pre-scan colocated repositories to handle cross-repo moved/split packages deterministically:
+    # if repo_a holds `packages[pkg].release` and repo_b holds `packages[pkg].source`,
+    # repo_b stays the canonical source owner while still merging release fallback data.
+    source_pkg_owners: dict[str, str] = {}
+    cross_repo_release: dict[str, tuple[dict[str, Any], str | None]] = {}
+    for r_name in sorted(repositories.keys()):
+        r_entry = repositories[r_name]
+        if not isinstance(r_entry, dict):
+            continue
+        r_meta_pre = r_entry.get("metadata") if isinstance(r_entry.get("metadata"), dict) else {}
+        if bool(
+            r_meta_pre.get("ignored")
+            or r_meta_pre.get("rosindex_ignore")
+            or r_meta_pre.get("_ignored")
+            or r_meta_pre.get("_rosindex_ignore")
+        ):
+            continue
+        r_dist_pre = r_entry.get("distribution") if isinstance(r_entry.get("distribution"), dict) else {}
+        r_rel_spec_pre = r_dist_pre.get("release") if isinstance(r_dist_pre.get("release"), dict) else None
+        r_rel_ver_pre = (
+            str(r_rel_spec_pre["version"])
+            if (r_rel_spec_pre and r_rel_spec_pre.get("version") is not None)
+            else None
+        )
+        pkgs_pre = r_entry.get("packages") if isinstance(r_entry.get("packages"), dict) else {}
+        for p_name, p_entry in sorted(pkgs_pre.items()):
+            if not isinstance(p_entry, dict):
+                continue
+            if isinstance(p_entry.get("source"), dict):
+                source_pkg_owners.setdefault(p_name, r_name)
+            if isinstance(p_entry.get("release"), dict):
+                cross_repo_release.setdefault(p_name, (p_entry["release"], r_rel_ver_pre))
+
     raw_pkg_items: list[dict[str, Any]] = []
     repo_records: dict[str, RepoRecord] = {}
     repo_to_pkg_names: dict[str, list[str]] = {}
+    failed_repo_count = 0
 
     for repo_name in sorted(repositories.keys()):
-        r_spec = repositories[repo_name]
-        if not isinstance(r_spec, dict):
+        repo_entry = repositories[repo_name]
+        if not isinstance(repo_entry, dict):
             continue
-        src_spec = r_spec.get("source") if isinstance(r_spec.get("source"), dict) else None
-        doc_spec = r_spec.get("doc") if isinstance(r_spec.get("doc"), dict) else None
-        rel_spec = r_spec.get("release") if isinstance(r_spec.get("release"), dict) else None
+
+        r_spec = repo_entry.get("distribution") if isinstance(repo_entry.get("distribution"), dict) else None
+        r_meta = repo_entry.get("metadata") if isinstance(repo_entry.get("metadata"), dict) else {}
+        pkgs_entry = repo_entry.get("packages") if isinstance(repo_entry.get("packages"), dict) else {}
+        source_failure_raw = repo_entry.get("source_failure")
+        failed_info = dict(source_failure_raw) if isinstance(source_failure_raw, dict) else None
+        if failed_info is not None:
+            failed_repo_count += 1
+
+        src_spec = r_spec.get("source") if (r_spec and isinstance(r_spec.get("source"), dict)) else None
+        doc_spec = r_spec.get("doc") if (r_spec and isinstance(r_spec.get("doc"), dict)) else None
+        rel_spec = r_spec.get("release") if (r_spec and isinstance(r_spec.get("release"), dict)) else None
 
         released = rel_spec is not None
         release_version: str | None = (
             str(rel_spec["version"]) if (rel_spec and rel_spec.get("version") is not None) else None
         )
 
-        active_spec = src_spec or doc_spec or rel_spec
-        uri = str(active_spec.get("url", "")) if active_spec else ""
-        vcs_type = str(active_spec.get("type", "git")) if active_spec else "git"
+        # Priority: source -> doc (when fallback_src_to_doc or no release) -> release -> doc (§3.2)
+        if src_spec is not None:
+            active_spec: dict[str, Any] | None = src_spec
+            is_src_or_doc = True
+        elif doc_spec is not None and (config_summary["fallback_src_to_doc"] or rel_spec is None):
+            active_spec = doc_spec
+            is_src_or_doc = True
+        elif rel_spec is not None:
+            active_spec = rel_spec
+            is_src_or_doc = False
+        elif doc_spec is not None:
+            active_spec = doc_spec
+            is_src_or_doc = True
+        else:
+            active_spec = None
+            is_src_or_doc = False
 
-        r_cache_raw = src_repos.get(repo_name)
-        r_cache: dict[str, Any] = r_cache_raw if isinstance(r_cache_raw, dict) else {}
-        ref: str | None = str(r_cache["_ref"]) if r_cache.get("_ref") is not None else None
+        if active_spec is not None:
+            uri = str(active_spec.get("url", ""))
+            vcs_type = str(active_spec.get("type", "git"))
+        elif failed_info is not None:
+            uri = str(failed_info.get("url", ""))
+            vcs_type = "git"
+        else:
+            uri = ""
+            vcs_type = "git"
 
-        if src_spec or doc_spec:
+        ref: str | None = str(r_meta["ref"]) if r_meta.get("ref") is not None else None
+
+        if is_src_or_doc:
             spec_ver = active_spec.get("version") if active_spec else None
             if spec_ver in (None, "HEAD", "REMOTE_HEAD") and ref:
                 version = ref
             else:
                 version = str(spec_ver or "HEAD")
-        elif rel_spec:
+        elif rel_spec is not None:
             rel_pkgs_list = rel_spec.get("packages") or [repo_name]
             tag_tpl = (rel_spec.get("tags") or {}).get("release")
             version = _expand_release_tag(tag_tpl, str(rel_pkgs_list[0]), release_version, "HEAD")
+        elif failed_info is not None:
+            version = str(failed_info.get("version") or "HEAD")
         else:
             version = str(ref or "HEAD")
 
@@ -542,182 +604,223 @@ def ingest_distro_cache(
             uri, vcs_type, version, ref or version, "", effective_name, "", dist_type
         )
         status_per_pkg = (
-            r_spec.get("status_per_package") if isinstance(r_spec.get("status_per_package"), dict) else {}
+            r_spec.get("status_per_package")
+            if (r_spec and isinstance(r_spec.get("status_per_package"), dict))
+            else {}
         )
-        repo_trunc = r_cache.get("_truncation") if isinstance(r_cache.get("_truncation"), dict) else {}
-        contrib_content = r_cache.get("_contributing") or None
-        contrib_trunc = repo_trunc.get("_contributing") if contrib_content else None
+        repo_trunc = r_meta.get("truncation") if isinstance(r_meta.get("truncation"), dict) else {}
+        contrib_content = r_meta.get("contributing") or None
+        contrib_filename = r_meta.get("contributing_filename") or None
+        contrib_trunc = repo_trunc.get("contributing") if contrib_content else None
+        repo_readme_filename = r_meta.get("readme_filename") or None
 
         repo_to_pkg_names[repo_name] = []
-        is_ignored = bool(r_cache.get("_ignored") or r_cache.get("_rosindex_ignore"))
-
-        raw_src_pkgs = (
-            {}
-            if is_ignored
-            else {
-                k: v
-                for k, v in r_cache.items()
-                if not str(k).startswith("_") and isinstance(v, dict)
-            }
+        is_ignored = bool(
+            r_meta.get("ignored")
+            or r_meta.get("rosindex_ignore")
+            or r_meta.get("_ignored")
+            or r_meta.get("_rosindex_ignore")
         )
 
-        if raw_src_pkgs:
-            for p_name, p_data in sorted(raw_src_pkgs.items()):
-                r_p = rel_res.get(p_name) if isinstance(rel_res.get(p_name), dict) else {}
-                pkg_xml = p_data.get("package.xml") or r_p.get("package.xml")
-                if not pkg_xml:
+        rel_pkgs_spec = [str(p) for p in (rel_spec.get("packages") or [])] if rel_spec else []
+        rel_pkgs_for_count = rel_pkgs_spec or ([repo_name] if rel_spec else [])
+        tag_tpl = (rel_spec.get("tags") or {}).get("release") if rel_spec else None
+
+        if not is_ignored:
+            for p_name, p_entry in sorted(pkgs_entry.items()):
+                if not isinstance(p_entry, dict):
                     continue
-                if ":{version}" in pkg_xml:
-                    replacement = release_version.split("-")[0] if release_version else "0.0.0"
-                    pkg_xml = pkg_xml.replace(":{version}", replacement)
-                try:
-                    cp = parse_package_string(pkg_xml)
-                except (InvalidPackage, Exception) as exc:
-                    logger.warning(
-                        "Skipping invalid package.xml for %s/%s in %s: %s",
-                        repo_name,
-                        p_name,
-                        effective_name,
-                        exc,
+                p_data = p_entry.get("source") if isinstance(p_entry.get("source"), dict) else None
+                local_rel = p_entry.get("release") if isinstance(p_entry.get("release"), dict) else None
+
+                if p_data is not None:
+                    if local_rel is not None:
+                        r_p: dict[str, Any] = local_rel
+                        pkg_released = True
+                        pkg_release_version = (
+                            release_version
+                            if release_version is not None
+                            else (str(local_rel["version"]) if local_rel.get("version") is not None else None)
+                        )
+                    elif p_name in cross_repo_release:
+                        other_rel, other_rel_ver = cross_repo_release[p_name]
+                        r_p = other_rel
+                        pkg_released = True
+                        pkg_release_version = (
+                            other_rel_ver
+                            if other_rel_ver is not None
+                            else (str(other_rel["version"]) if other_rel.get("version") is not None else None)
+                        )
+                    else:
+                        r_p = {}
+                        pkg_released = rel_spec is not None and (
+                            not rel_pkgs_spec or p_name in rel_pkgs_spec
+                        )
+                        pkg_release_version = release_version if pkg_released else None
+
+                    pkg_xml = p_data.get("package.xml") or r_p.get("package.xml")
+                    if not pkg_xml:
+                        continue
+                    if ":{version}" in pkg_xml:
+                        replacement = pkg_release_version.split("-")[0] if pkg_release_version else "0.0.0"
+                        pkg_xml = pkg_xml.replace(":{version}", replacement)
+                    try:
+                        cp = parse_package_string(pkg_xml)
+                    except (InvalidPackage, Exception) as exc:
+                        logger.warning(
+                            "Skipping invalid package.xml for %s/%s in %s: %s",
+                            repo_name,
+                            p_name,
+                            effective_name,
+                            exc,
+                        )
+                        continue
+
+                    pkg_path = str(p_data["package_path"])
+                    p_trunc = p_data.get("truncation") if isinstance(p_data.get("truncation"), dict) else {}
+                    r_trunc = r_p.get("truncation") if isinstance(r_p.get("truncation"), dict) else {}
+
+                    readme = p_data.get("README.md")
+                    readme_source: str | None = "package" if readme else None
+                    readme_trunc = p_trunc.get("README.md") if readme else None
+                    readme_fname: str | None = None
+                    if not readme and r_p.get("README.md"):
+                        readme = r_p["README.md"]
+                        readme_source = "release"
+                        readme_trunc = r_trunc.get("README.md")
+                    if not readme and pkg_path in ("", ".") and r_meta.get("readme"):
+                        readme = r_meta["readme"]
+                        readme_source = "repo_root"
+                        readme_trunc = repo_trunc.get("readme")
+                        readme_fname = repo_readme_filename
+
+                    changelog = p_data.get("CHANGELOG.rst")
+                    changelog_source: str | None = "package" if changelog else None
+                    changelog_trunc = p_trunc.get("CHANGELOG.rst") if changelog else None
+                    if not changelog and r_p.get("CHANGELOG.rst"):
+                        changelog = r_p["CHANGELOG.rst"]
+                        changelog_source = "release"
+                        changelog_trunc = r_trunc.get("CHANGELOG.rst")
+
+                    pkg_status_ov = status_per_pkg.get(cp.name) if isinstance(status_per_pkg.get(cp.name), dict) else {}
+
+                    raw_pkg_items.append(
+                        {
+                            "cp": cp,
+                            "repo_name": repo_name,
+                            "pkg_path": pkg_path,
+                            "readme": readme or None,
+                            "readme_source": readme_source,
+                            "readme_filename": readme_fname,
+                            "readme_trunc": readme_trunc,
+                            "changelog": changelog or None,
+                            "changelog_source": changelog_source,
+                            "changelog_trunc": changelog_trunc,
+                            "contributing": contrib_content,
+                            "contributing_filename": contrib_filename,
+                            "contributing_trunc": contrib_trunc,
+                            "launch_files": list(p_data.get("launch_files") or r_p.get("launch_files") or []),
+                            "msg_files": list(p_data.get("msg_files") or r_p.get("msg_files") or []),
+                            "srv_files": list(p_data.get("srv_files") or r_p.get("srv_files") or []),
+                            "action_files": list(p_data.get("action_files") or r_p.get("action_files") or []),
+                            "msg_definitions": dict(p_data.get("msg_definitions") or {}),
+                            "srv_definitions": dict(p_data.get("srv_definitions") or {}),
+                            "action_definitions": dict(p_data.get("action_definitions") or {}),
+                            "plugin_definitions": dict(p_data.get("plugin_definitions") or {}),
+                            "launch_summaries": dict(p_data.get("launch_summaries") or {}),
+                            "uri": uri,
+                            "vcs_type": vcs_type,
+                            "browse_ref": version,
+                            "raw_ref": ref or version,
+                            "released": pkg_released,
+                            "release_version": pkg_release_version,
+                            "repo_ref": ref,
+                            "repo_status": r_spec.get("status") if r_spec else None,
+                            "stars": r_meta.get("stars"),
+                            "tags": list(r_meta.get("tags") or []),
+                            "repo_desc": r_meta.get("description"),
+                            "last_commit_time": r_meta.get("last_commit_time"),
+                            "package_status": pkg_status_ov.get("status"),
+                            "package_status_description": pkg_status_ov.get("status_description"),
+                        }
                     )
-                    continue
-
-                pkg_path = str(p_data["package_path"])
-                p_trunc = p_data.get("_truncation") if isinstance(p_data.get("_truncation"), dict) else {}
-                r_trunc = r_p.get("_truncation") if isinstance(r_p.get("_truncation"), dict) else {}
-
-                readme = p_data.get("README.md")
-                readme_source: str | None = "package" if readme else None
-                readme_trunc = p_trunc.get("README.md") if readme else None
-                if not readme and r_p.get("README.md"):
-                    readme = r_p["README.md"]
-                    readme_source = "release"
-                    readme_trunc = r_trunc.get("README.md")
-                if not readme and pkg_path in ("", ".") and r_cache.get("_readme"):
-                    readme = r_cache["_readme"]
-                    readme_source = "repo_root"
-                    readme_trunc = repo_trunc.get("_readme")
-
-                changelog = p_data.get("CHANGELOG.rst")
-                changelog_source: str | None = "package" if changelog else None
-                changelog_trunc = p_trunc.get("CHANGELOG.rst") if changelog else None
-                if not changelog and r_p.get("CHANGELOG.rst"):
-                    changelog = r_p["CHANGELOG.rst"]
-                    changelog_source = "release"
-                    changelog_trunc = r_trunc.get("CHANGELOG.rst")
-
-                pkg_status_ov = status_per_pkg.get(cp.name) if isinstance(status_per_pkg.get(cp.name), dict) else {}
-
-                raw_pkg_items.append(
-                    {
-                        "cp": cp,
-                        "repo_name": repo_name,
-                        "pkg_path": pkg_path,
-                        "readme": readme or None,
-                        "readme_source": readme_source,
-                        "readme_trunc": readme_trunc,
-                        "changelog": changelog or None,
-                        "changelog_source": changelog_source,
-                        "changelog_trunc": changelog_trunc,
-                        "contributing": contrib_content,
-                        "contributing_trunc": contrib_trunc,
-                        "launch_files": list(p_data.get("launch_files") or r_p.get("launch_files") or []),
-                        "msg_files": list(p_data.get("msg_files") or r_p.get("msg_files") or []),
-                        "srv_files": list(p_data.get("srv_files") or r_p.get("srv_files") or []),
-                        "action_files": list(p_data.get("action_files") or r_p.get("action_files") or []),
-                        "msg_definitions": dict(p_data.get("msg_definitions") or {}),
-                        "srv_definitions": dict(p_data.get("srv_definitions") or {}),
-                        "action_definitions": dict(p_data.get("action_definitions") or {}),
-                        "plugin_definitions": dict(p_data.get("plugin_definitions") or {}),
-                        "launch_summaries": dict(p_data.get("launch_summaries") or {}),
-                        "uri": uri,
-                        "vcs_type": vcs_type,
-                        "browse_ref": version,
-                        "raw_ref": ref or version,
-                        "released": released,
-                        "release_version": release_version,
-                        "repo_ref": ref,
-                        "repo_status": r_spec.get("status"),
-                        "stars": r_cache.get("_stars"),
-                        "tags": list(r_cache.get("_tags") or []),
-                        "repo_desc": r_cache.get("_description"),
-                        "last_commit_time": r_cache.get("_last_commit_time"),
-                        "package_status": pkg_status_ov.get("status"),
-                        "package_status_description": pkg_status_ov.get("status_description"),
-                    }
-                )
-                repo_to_pkg_names[repo_name].append(cp.name)
-        elif rel_spec is not None and not is_ignored:
-            rel_pkgs = [str(p) for p in (rel_spec.get("packages") or [repo_name])]
-            tag_tpl = (rel_spec.get("tags") or {}).get("release")
-            for p_name in sorted(rel_pkgs):
-                r_p = rel_res.get(p_name)
-                if not isinstance(r_p, dict) or not r_p.get("package.xml"):
-                    continue
-                pkg_xml = str(r_p["package.xml"])
-                if ":{version}" in pkg_xml:
-                    replacement = release_version.split("-")[0] if release_version else "0.0.0"
-                    pkg_xml = pkg_xml.replace(":{version}", replacement)
-                try:
-                    cp = parse_package_string(pkg_xml)
-                except (InvalidPackage, Exception) as exc:
-                    logger.warning(
-                        "Skipping invalid release package.xml for %s in %s: %s",
-                        p_name,
-                        effective_name,
-                        exc,
+                    repo_to_pkg_names[repo_name].append(cp.name)
+                elif local_rel is not None:
+                    # Skip release-only entry if another repo owns `source` for this moved package
+                    if p_name in source_pkg_owners:
+                        continue
+                    if not local_rel.get("package.xml"):
+                        continue
+                    pkg_release_version = (
+                        release_version
+                        if release_version is not None
+                        else (str(local_rel["version"]) if local_rel.get("version") is not None else None)
                     )
-                    continue
+                    pkg_xml = str(local_rel["package.xml"])
+                    if ":{version}" in pkg_xml:
+                        replacement = pkg_release_version.split("-")[0] if pkg_release_version else "0.0.0"
+                        pkg_xml = pkg_xml.replace(":{version}", replacement)
+                    try:
+                        cp = parse_package_string(pkg_xml)
+                    except (InvalidPackage, Exception) as exc:
+                        logger.warning(
+                            "Skipping invalid release package.xml for %s in %s: %s",
+                            p_name,
+                            effective_name,
+                            exc,
+                        )
+                        continue
 
-                pkg_path = "" if len(rel_pkgs) == 1 else p_name
-                b_ref = _expand_release_tag(tag_tpl, p_name, release_version, version)
-                r_trunc = r_p.get("_truncation") if isinstance(r_p.get("_truncation"), dict) else {}
-                readme = r_p.get("README.md") or None
-                changelog = r_p.get("CHANGELOG.rst") or None
-                pkg_status_ov = status_per_pkg.get(cp.name) if isinstance(status_per_pkg.get(cp.name), dict) else {}
+                    pkg_path = "" if len(rel_pkgs_for_count) <= 1 else p_name
+                    rel_uri = str(rel_spec.get("url", uri)) if rel_spec else uri
+                    rel_vcs = str(rel_spec.get("type", vcs_type)) if rel_spec else vcs_type
+                    b_ref = _expand_release_tag(tag_tpl, p_name, pkg_release_version, version)
+                    r_trunc = local_rel.get("truncation") if isinstance(local_rel.get("truncation"), dict) else {}
+                    readme = local_rel.get("README.md") or None
+                    changelog = local_rel.get("CHANGELOG.rst") or None
+                    pkg_status_ov = status_per_pkg.get(cp.name) if isinstance(status_per_pkg.get(cp.name), dict) else {}
 
-                raw_pkg_items.append(
-                    {
-                        "cp": cp,
-                        "repo_name": repo_name,
-                        "pkg_path": pkg_path,
-                        "readme": readme,
-                        "readme_source": "release" if readme else None,
-                        "readme_trunc": r_trunc.get("README.md") if readme else None,
-                        "changelog": changelog,
-                        "changelog_source": "release" if changelog else None,
-                        "changelog_trunc": r_trunc.get("CHANGELOG.rst") if changelog else None,
-                        "contributing": None,
-                        "contributing_trunc": None,
-                        "launch_files": list(r_p.get("launch_files") or []),
-                        "msg_files": list(r_p.get("msg_files") or []),
-                        "srv_files": list(r_p.get("srv_files") or []),
-                        "action_files": list(r_p.get("action_files") or []),
-                        "msg_definitions": {},
-                        "srv_definitions": {},
-                        "action_definitions": {},
-                        "plugin_definitions": {},
-                        "launch_summaries": {},
-                        "uri": uri,
-                        "vcs_type": vcs_type,
-                        "browse_ref": b_ref,
-                        "raw_ref": b_ref,
-                        "released": True,
-                        "release_version": release_version,
-                        "repo_ref": None,
-                        "repo_status": r_spec.get("status"),
-                        "stars": r_cache.get("_stars"),
-                        "tags": list(r_cache.get("_tags") or []),
-                        "repo_desc": r_cache.get("_description"),
-                        "last_commit_time": r_cache.get("_last_commit_time"),
-                        "package_status": pkg_status_ov.get("status"),
-                        "package_status_description": pkg_status_ov.get("status_description"),
-                    }
-                )
-                repo_to_pkg_names[repo_name].append(cp.name)
-
-        failed_info_raw = failed_repos.get(repo_name)
-        failed_info = dict(failed_info_raw) if isinstance(failed_info_raw, dict) else None
+                    raw_pkg_items.append(
+                        {
+                            "cp": cp,
+                            "repo_name": repo_name,
+                            "pkg_path": pkg_path,
+                            "readme": readme,
+                            "readme_source": "release" if readme else None,
+                            "readme_filename": None,
+                            "readme_trunc": r_trunc.get("README.md") if readme else None,
+                            "changelog": changelog,
+                            "changelog_source": "release" if changelog else None,
+                            "changelog_trunc": r_trunc.get("CHANGELOG.rst") if changelog else None,
+                            "contributing": None,
+                            "contributing_filename": None,
+                            "contributing_trunc": None,
+                            "launch_files": list(local_rel.get("launch_files") or []),
+                            "msg_files": list(local_rel.get("msg_files") or []),
+                            "srv_files": list(local_rel.get("srv_files") or []),
+                            "action_files": list(local_rel.get("action_files") or []),
+                            "msg_definitions": {},
+                            "srv_definitions": {},
+                            "action_definitions": {},
+                            "plugin_definitions": {},
+                            "launch_summaries": {},
+                            "uri": rel_uri,
+                            "vcs_type": rel_vcs,
+                            "browse_ref": b_ref,
+                            "raw_ref": b_ref,
+                            "released": True,
+                            "release_version": pkg_release_version,
+                            "repo_ref": None,
+                            "repo_status": r_spec.get("status") if r_spec else None,
+                            "stars": r_meta.get("stars"),
+                            "tags": list(r_meta.get("tags") or []),
+                            "repo_desc": r_meta.get("description"),
+                            "last_commit_time": r_meta.get("last_commit_time"),
+                            "package_status": pkg_status_ov.get("status"),
+                            "package_status_description": pkg_status_ov.get("status_description"),
+                        }
+                    )
+                    repo_to_pkg_names[repo_name].append(cp.name)
 
         repo_records[repo_name] = RepoRecord(
             distro=effective_name,
@@ -727,49 +830,19 @@ def ingest_distro_cache(
             version=version,
             ref=ref,
             released=released,
-            status=r_spec.get("status"),
-            status_description=r_spec.get("status_description"),
-            stars=r_cache.get("_stars"),
-            tags=list(r_cache.get("_tags") or []),
-            description=r_cache.get("_description"),
-            last_commit_time=r_cache.get("_last_commit_time"),
-            last_update_time=r_cache.get("_last_update_time"),
+            status=r_spec.get("status") if r_spec else None,
+            status_description=r_spec.get("status_description") if r_spec else None,
+            stars=r_meta.get("stars"),
+            tags=list(r_meta.get("tags") or []),
+            description=r_meta.get("description"),
+            last_commit_time=r_meta.get("last_commit_time"),
+            last_update_time=r_meta.get("last_update_time"),
             packages=sorted(set(repo_to_pkg_names[repo_name])),
-            has_readme=bool(r_cache.get("_readme")),
-            has_contributing=bool(r_cache.get("_contributing")),
+            has_readme=bool(r_meta.get("readme")),
+            has_contributing=bool(r_meta.get("contributing")),
             failed_info=failed_info,
             browse_uri=repo_urls.repo_browse_uri,
             raw_uri=repo_urls.repo_raw_uri,
-        )
-
-    # Also include any repos present ONLY in failed_source_repos (contract §4.8)
-    for repo_name, fail_entry in sorted(failed_repos.items()):
-        if repo_name in repo_records or not isinstance(fail_entry, dict):
-            continue
-        f_uri = str(fail_entry.get("url", ""))
-        f_ver = str(fail_entry.get("version") or "HEAD")
-        f_urls = synthesize_urls(f_uri, "git", f_ver, f_ver, "", effective_name, "", dist_type)
-        repo_records[repo_name] = RepoRecord(
-            distro=effective_name,
-            name=repo_name,
-            uri=f_uri,
-            vcs_type="git",
-            version=f_ver,
-            ref=None,
-            released=False,
-            status=None,
-            status_description=None,
-            stars=None,
-            tags=[],
-            description=None,
-            last_commit_time=None,
-            last_update_time=None,
-            packages=[],
-            has_readme=False,
-            has_contributing=False,
-            failed_info=dict(fail_entry),
-            browse_uri=f_urls.repo_browse_uri,
-            raw_uri=f_urls.repo_raw_uri,
         )
 
     all_pkg_names: set[str] = {item["cp"].name for item in raw_pkg_items}
@@ -899,7 +972,7 @@ def ingest_distro_cache(
         readme = item["readme"]
         readme_source = item["readme_source"]
         if readme:
-            rm_fname = infer_doc_filename("readme", readme, readme_source)
+            rm_fname = infer_doc_filename("readme", readme, readme_source, item["readme_filename"])
             rm_base_b = urls.repo_browse_uri if readme_source == "repo_root" else urls.pkg_browse_uri
             rm_base_r = urls.repo_raw_uri if readme_source == "repo_root" else urls.pkg_raw_uri
             readme_browse, readme_raw = make_file_urls(rm_base_b, rm_base_r, urls.is_standard_host, rm_fname)
@@ -919,7 +992,7 @@ def ingest_distro_cache(
 
         contributing = item["contributing"]
         if contributing:
-            ctb_fname = infer_doc_filename("contributing", contributing, "repo_root")
+            ctb_fname = infer_doc_filename("contributing", contributing, "repo_root", item["contributing_filename"])
             contrib_browse, contrib_raw = make_file_urls(
                 urls.repo_browse_uri, urls.repo_raw_uri, urls.is_standard_host, ctb_fname
             )
@@ -1057,7 +1130,7 @@ def ingest_distro_cache(
         last_updated=last_updated,
         packages=parsed_packages,
         repos=repo_records,
-        failed_repo_count=len(failed_repos),
+        failed_repo_count=failed_repo_count,
         has_rosdep=has_rosdep,
         rosdeps=rosdeps,
         plugin_count=total_plugins,

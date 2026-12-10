@@ -126,8 +126,20 @@ def looks_like_rst(content: str) -> bool:
     return ".. " in content or "`_" in content or "::\n" in content
 
 
-def infer_doc_filename(doc_kind: str, content: str, source: str | None) -> str:
-    """Infer cached documentation filename for browse/raw URL synthesis."""
+def infer_doc_filename(
+    doc_kind: str,
+    content: str,
+    source: str | None,
+    explicit_filename: str | None = None,
+) -> str:
+    """Infer cached documentation filename for browse/raw URL synthesis.
+
+    Prefers an explicit filename recorded in Format 3 metadata (`readme_filename` /
+    `contributing_filename`) whenever provided and non-empty, falling back to the
+    RST content heuristic only when absent.
+    """
+    if isinstance(explicit_filename, str) and explicit_filename.strip():
+        return explicit_filename.strip()
     if doc_kind == "changelog":
         return "CHANGELOG.rst"
     if doc_kind == "contributing":

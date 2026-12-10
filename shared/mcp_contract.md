@@ -2,7 +2,7 @@
 
 This document is the **single source of truth** for both the Python (`python/`) and Rust (`rust/`) MCP server implementations and the shared black-box conformance/benchmark suite (`shared/conformance/`). Both implementations MUST match this contract identically.
 
-**Format 3 Wire Format (Clean Break)**: Format 3 extended caches are **strictly JSON / Zstandard-compressed JSON** (`.json` and `.json.zst`, `window_log = 27`). YAML Format 3 extended caches (`*-extended-cache.yaml(.gz)`) are NOT supported. Upstream `index-v4.yaml` remains YAML.
+**Format 3 Wire Format (Clean Break)**: Format 3 extended caches use the **repository-centric colocated schema** (`rosdistro#221`) and are **strictly JSON / gzip-compressed JSON** (`.json` and `.json.gz`, standard RFC 1952 gzip). YAML Format 3 extended caches (`*-extended-cache.yaml(.gz)`) and legacy `.json.zst` Format 3 caches are NOT supported. Upstream `index-v4.yaml` remains YAML.
 
 ---
 
@@ -15,7 +15,7 @@ Both binaries (`rosdistro-mcp` in Python and `rosdistro-mcp` in Rust) MUST expos
 | `--transport` | `http` \| `stdio` | `http` | Transport mode (`http` = stateless Streamable HTTP + ops routes; `stdio` = JSON-RPC over stdin/stdout). |
 | `--host` | string | `127.0.0.1` | Bind address for `--transport http`. |
 | `--port` | integer | `8000` | Bind port for `--transport http`. |
-| `--cache-dir` | path (optional) | `None` | Local directory containing `<distro>-extended-cache.json` and/or `<distro>-extended-cache.json.zst` files. |
+| `--cache-dir` | path (optional) | `None` | Local directory containing `<distro>-extended-cache.json` and/or `<distro>-extended-cache.json.gz` files. |
 | `--index-url` | string (optional) | `None` | `http://`, `https://`, `file://`, or local filesystem path to `index-v4.yaml` (or v2/v3 index). If neither `--cache-dir`, `--index-url`, nor `--prebuilt-path` is given, default to `https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml`. |
 | `--distros` | CSV or `all` (optional) | `None` | Comma-separated distro names (e.g. `humble,jazzy,rolling`) or `all`. See §1.2 for default selection rules. |
 | `--refresh-interval` | integer (seconds) | `900` | Background polling interval in seconds. `0` disables background refresh. |
@@ -29,18 +29,18 @@ When `--transport stdio` is active, **`stdout` MUST contain ONLY valid newline-d
 
 ### 1.2 Cache Source Discovery & `--distros` Filtering
 1. **Local Directory Mode (`--cache-dir` without `--index-url`)**:
-   - Scan `--cache-dir` ONLY for files matching `<distro>-extended-cache.json` and `<distro>-extended-cache.json.zst`.
-   - Deduplicate by `<distro>`: if both `<distro>-extended-cache.json` and `<distro>-extended-cache.json.zst` exist in `--cache-dir`, prefer the uncompressed `.json` file (matching `rosdistro._find_local_cache_file`), and index `<distro>` once.
-   - Ignore `index-v4.yaml`, legacy `<distro>-cache.yaml(.gz)`, and deprecated `<distro>-extended-cache.yaml(.gz)` files in `--cache-dir` unless explicitly using `--index-url`.
+   - Scan `--cache-dir` ONLY for files matching `<distro>-extended-cache.json` and `<distro>-extended-cache.json.gz`.
+   - Deduplicate by `<distro>`: if both `<distro>-extended-cache.json` and `<distro>-extended-cache.json.gz` exist in `--cache-dir`, prefer the uncompressed `.json` file (matching `rosdistro._find_local_cache_file`), and index `<distro>` once.
+   - Ignore `index-v4.yaml`, legacy `<distro>-cache.yaml(.gz)`, deprecated `<distro>-extended-cache.yaml(.gz)`, and deprecated `<distro>-extended-cache.json.zst` files in `--cache-dir` unless explicitly using `--index-url`.
    - If `--distros` is omitted or `all`: load all discovered `<distro>` caches. If `--distros` is a CSV list: load only those distros; fail fast if any named distro is missing from `--cache-dir`.
 2. **Index Mode (`--index-url`)**:
    - Load index YAML (supports `index` version `2`, `3`, and `4`).
    - Resolve relative URLs against the directory/base URL of `--index-url`, preserving any `?query` suffix from `--index-url`.
    - For each distro in `index.distributions`:
-     - Cache URL = `extended_distribution_cache` if explicitly present (MUST end in `.json` or `.json.zst`); otherwise auto-derive from `distribution_cache` via `_derive_extended_cache_url`:
-       - `*-cache.yaml.gz` → `*-extended-cache.json.zst`
+     - Cache URL = `extended_distribution_cache` if explicitly present (MUST end in `.json` or `.json.gz`); otherwise auto-derive from `distribution_cache` via `_derive_extended_cache_url`:
+       - `*-cache.yaml.gz` → `*-extended-cache.json.gz`
        - `*-cache.yaml` → `*-extended-cache.json`
-       - `*.yaml.gz` → `*-extended.json.zst`
+       - `*.yaml.gz` → `*-extended.json.gz`
        - `*.yaml` → `*-extended.json`
        - otherwise `<base>-extended` (preserving `?query`).
    - **Default `--distros` selection in Index Mode** (when `--distros` is omitted):
@@ -49,11 +49,11 @@ When `--transport stdio` is active, **`stdout` MUST contain ONLY valid newline-d
        (explicitly excluding `"end-of-life"` such as `iron` and `"ros1"` distros such as `noetic`).
      - If `--distros all`: select all distributions in the index.
      - If `--distros` is a CSV list: select exactly those distributions (fail fast if any named distro is absent from the index).
-   - If both `--index-url` and `--cache-dir` are passed and `--index-url` references local relative cache files, resolve relative URLs against `--index-url`'s base; if `--cache-dir` also exists, implementations may optionally read/cache matching `<distro>-extended-cache.json(.zst)` locally only when `--index-url` is not overridden by newer remote `ETag`.
+   - If both `--index-url` and `--cache-dir` are passed and `--index-url` references local relative cache files, resolve relative URLs against `--index-url`'s base; if `--cache-dir` also exists, implementations may optionally read/cache matching `<distro>-extended-cache.json(.gz)` locally only when `--index-url` is not overridden by newer remote `ETag`.
 3. **`--validate-only` File Format Rule**:
-   - Only `.json` and `.json.zst` Format 3 payloads are valid. Reject any YAML payload (including `<distro>-extended-cache.yaml(.gz)` passed positionally or via `extended_distribution_cache`) with a non-zero exit code and descriptive error message on `stderr`.
-4. **Zstandard Decompression Requirement**:
-   - Upstream `rosdistro` compresses `.json.zst` with `enable_long_distance_matching=1` and `ZSTD_WINDOW_LOG=27` (`--long=27`, 128 MiB window). Both Python (`zstandard` / `compression.zstd`) and Rust (`zstd`) decoders MUST allow `window_log >= 27` (at least 128 MiB).
+   - Only `.json` and `.json.gz` Format 3 payloads are valid. Reject any YAML payload (including `<distro>-extended-cache.yaml(.gz)`) and any Zstandard payload (`.json.zst` or Zstd magic bytes `0x28 0xB5 0x2F 0xFD`) with a non-zero exit code and descriptive error message on `stderr`.
+4. **Gzip Decompression Requirement**:
+   - Upstream `rosdistro` compresses `.json.gz` as standard RFC 1952 gzip (optionally via `pigz -11` / Zopfli). Both Python (stdlib `gzip`) and Rust (`flate2::read::MultiGzDecoder`) decoders MUST decode standard and multi-member gzip streams, and HTTP loaders should detect gzip by `\x1f\x8b` magic bytes to handle CDNs/servers that set `Content-Encoding: gzip` transparently.
 
 ### 1.3 Default Distro Resolution Rule (in Tools)
 When an MCP tool accepts an optional `distro` argument and the caller omits it or passes `null`:
@@ -66,13 +66,13 @@ When an MCP tool accepts an optional `distro` argument and the caller omits it o
 ## 2. Lifecycle, Validation, and Ops HTTP Endpoints
 
 ### 2.1 Fail-Fast vs. Live Background Reload
-- **Strict Validation Rule**: Every Format 3 cache payload (`.json` or `.json.zst`) MUST be parsed as JSON and strictly validated against `shared/rosdistro_cache_3.schema.json` using JSON Schema Draft 2020-12 **before** indexing. Format 3 YAML is NOT accepted.
-- **Initial Startup, `--validate-only`, and `--prebuild`**: **Fail fast**. On any zstd/JSON parse error, non-JSON/YAML Format 3 input, missing file/HTTP error, or schema validation failure, log the failing distro/file and schema JSONPath/error message to `stderr` and exit with a non-zero exit code.
+- **Strict Validation Rule**: Every Format 3 cache payload (`.json` or `.json.gz`) MUST be parsed as JSON and strictly validated against `shared/rosdistro_cache_3.schema.json` using JSON Schema Draft 2020-12 **before** indexing. Format 3 YAML and `.json.zst` are NOT accepted.
+- **Initial Startup, `--validate-only`, and `--prebuild`**: **Fail fast**. On any gzip/JSON parse error, non-JSON/YAML/zstd Format 3 input, missing file/HTTP error, or schema validation failure, log the failing distro/file and schema JSONPath/error message to `stderr` and exit with a non-zero exit code.
 - **Live Background Refresh (`--refresh-interval > 0`)**:
   - For HTTP/HTTPS sources: poll `index-v4.yaml` (if in Index Mode) and each selected distro cache URL (even if `index-v4.yaml` returns `304`), using `If-None-Match` (`ETag`) and `If-Modified-Since` (`Last-Modified`) headers to skip unchanged files (`304 Not Modified`). Commit new validator headers ONLY after every selected distro succeeds.
   - For local `--cache-dir` / `file://` sources: check file mtime + SHA-256 content hash; skip rebuild if unchanged.
   - On valid change: build the new index snapshot off the request hot path and swap atomically (`snapshot_generation += 1`, update `loaded_at`, `last_refresh_status = "ok"`, `last_refresh_error = null`).
-  - On invalid reload (network error, zstd/JSON error, or Draft 2020-12 schema failure): **reject the invalid cache, keep serving the last known-good snapshot** (HTTP `/readyz` remains `200`, `snapshot_generation` unchanged), set `last_refresh_status = "error"`, and populate `last_refresh_error` with a descriptive message naming the failing distro/file and schema violation.
+  - On invalid reload (network error, gzip/JSON error, or Draft 2020-12 schema failure): **reject the invalid cache, keep serving the last known-good snapshot** (HTTP `/readyz` remains `200`, `snapshot_generation` unchanged), set `last_refresh_status = "error"`, and populate `last_refresh_error` with a descriptive message naming the failing distro/file and schema violation.
 
 ### 2.2 HTTP Routes (`--transport http`)
 - `POST /mcp` (and Streamable HTTP endpoint methods on `/mcp` per MCP Streamable HTTP spec, `stateless_http=True`, JSON responses enabled).
@@ -118,31 +118,32 @@ Resolve `distribution_type`, `distribution_status`, and `python_version` per dis
    - `distribution_status`: `"rolling"` if distro == `"rolling"`, else `null`.
 
 ### 3.2 Source & Release Merge (`rosindex` `discovery.py` Parity)
-For each repository `repo_name` in `distribution_file.repositories` (when `distribution_file` is an array of files, merge their `repositories` and `release_platforms`):
-1. **Checkout / VCS fields**:
-   - Select repository spec in priority order: `source` → `doc` (when `config.fallback_src_to_doc` is true or `doc` is present) → `release`.
+Top-level `release_platforms` provides the merged platform map directly (`{os_name: [codename, ...]}`). For each repository `repo_name` in top-level `repositories`:
+1. **Checkout / VCS fields** (from `repositories[repo_name].distribution`, `metadata`, and `source_failure`):
+   - When `distribution` is present, select repository spec in priority order: `source` → `doc` (when `config.fallback_src_to_doc` is true or `release` is absent) → `release` → `doc`.
+   - When `distribution` is absent/null and `source_failure` is present (failed-only repository entry), synthesize `uri = source_failure.url`, `vcs_type = "git"`, `version = source_failure.version or "HEAD"`, `released = false`, `failed_info = source_failure`.
    - `uri`: `spec.url`.
    - `vcs_type`: `spec.type` (default `"git"`).
-   - `released`: `true` if `"release"` block exists in `distribution_file.repositories[repo_name]`, else `false`.
-   - `release_version`: `release.version` if present, else `null`.
-   - `version`: for `source`/`doc`, `spec.version` (falling back to `source_repo_resources[repo_name]["_ref"]` if `spec.version` is `null`, `"HEAD"`, or `"REMOTE_HEAD"`); for release-only repos, `release.tags.release` expanded for the package if available, else `release.version`.
-   - `ref`: `source_repo_resources[repo_name]["_ref"]` if present, else `null`.
-   - `status`: `repo.status` (`"developed"`, `"maintained"`, `"unmaintained"`, `"end-of-life"`, or `null`).
-   - `status_description`: `repo.status_description` (or `null`).
-   - If `source_repo_resources[repo_name]` has `_ignored` or `_rosindex_ignore` truthy, skip indexing packages from this source repo.
-2. **Canonical source package extraction & merge**:
-   - Per schema `$defs/repository_resources` and `$defs/source_package_resources`, non-`_` keys under `source_repo_resources[repo_name]` are canonical ROS package names (`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`) and `package_path` is required (`""` for repo root). Legacy non-canonical `""` package-key or missing-`package_path` shims are NOT supported.
-   - Prefer `source_repo_resources[repo_name][pkg_name]`, merging missing/null fields (`package.xml`, `README.md`, `CHANGELOG.rst`) from `release_resources[pkg_name]`.
-   - If `source_repo_resources[repo_name]` has **no** packages (e.g., release-only repo or failed source crawl), synthesize packages from `distribution_file.repositories[repo_name].release`: package list is `release.packages` if non-empty else `[repo_name]`. For each package in `release_resources`, set `package_path` to `""` if `len(release_pkgs) == 1` else `pkg_name`.
+   - `released`: `true` if `"release"` block exists in `distribution`, else `false`.
+   - `release_version`: `distribution.release.version` if present, else `null`.
+   - `version`: for `source`/`doc`, `spec.version` (falling back to `metadata.ref` if `spec.version` is `null`, `"HEAD"`, or `"REMOTE_HEAD"`); for release-only repos, `distribution.release.tags.release` expanded for the package if available, else `distribution.release.version`.
+   - `ref`: `metadata.ref` if present, else `null`.
+   - `status`: `distribution.status` (`"developed"`, `"maintained"`, `"unmaintained"`, `"end-of-life"`, or `null`).
+   - `status_description`: `distribution.status_description` (or `null`).
+   - If `metadata` has `ignored` or `rosindex_ignore` (or legacy `_ignored` / `_rosindex_ignore`) truthy, skip indexing packages from this repository.
+2. **Canonical colocated package extraction & merge**:
+   - Per schema `$defs/repository_entry` and `$defs/package_entry`, keys under `repositories[repo_name].packages` are canonical ROS package names (`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`), each containing optional `"source"` (requiring `package_path`, `""` for repo root) and/or `"release"` resource maps.
+   - **Cross-repo moved/split packages**: If a package has `"source"` in `repo_b` and `"release"` in `repo_a`, prefer the `"source"` repository (`repo_b`) as the canonical package owner, merging missing/null fallback fields (`package.xml`, `README.md`, `CHANGELOG.rst`) and `released` / `release_version` metadata from `repo_a.packages[pkg].release`, and do not let `repo_a`'s release-only entry overwrite `repo_b`'s source entry.
+   - Within a repository, for packages with a `"source"` object: prefer `source`, merging missing/null fields (`package.xml`, `README.md`, `CHANGELOG.rst`, interface path lists) from `release` (local or cross-repo).
+   - For packages with `"release"` only (and no `"source"` in any repository): use `release` resources, set `package_path` to `""` if `len(release_pkgs) == 1` else `pkg_name`, and expand `distribution.release.tags.release` for `browse_ref`/`raw_ref` (using `distribution.release.url` / `type` when available).
    - Replace literal `:{version}` in `package.xml` (if present) with `release_version.split("-")[0]` (or `"0.0.0"`).
-   - **Repo-root README fallback**: If a package has `package_path` in `("", ".")` and no package-level `README.md`, fall back to `source_repo_resources[repo_name]["_readme"]` (setting `readme_source = "repo_root"`). Otherwise `readme_source` is `"package"` (from `source_repo_resources`) or `"release"` (from `release_resources`) or `null`.
+   - **Repo-root README fallback**: If a package has `package_path` in `("", ".")` and no package-level `README.md`, fall back to `metadata.readme` (setting `readme_source = "repo_root"`). Otherwise `readme_source` is `"package"` (from `source`) or `"release"` (from `release`) or `null`.
    - **Structured Truncation Metadata (NO legacy sentinel regex)**:
-     - Read `_truncation` maps (`{"kept_lines": int, "total_lines": int}`):
-       - Package `README.md`: read `<source_pkg_dict>["_truncation"]["README.md"]` when `readme_source == "package"`, or `<release_pkg_dict>["_truncation"]["README.md"]` when `readme_source == "release"`, or `source_repo_resources[repo_name]["_truncation"]["_readme"]` when `readme_source == "repo_root"`.
-       - Package `CHANGELOG.rst`: read `"CHANGELOG.rst"` from the `_truncation` map of whichever resource dict (`source` or `release`) provided `changelog`.
-       - Repo `contributing`: read `source_repo_resources[repo_name]["_truncation"]["_contributing"]`.
-     - Note the upstream key asymmetry: **package-level `_truncation` uses `"README.md"` / `"CHANGELOG.rst"`**, whereas **repo-level `_truncation` uses `"_readme"` / `"_contributing"`** (with leading underscores).
-     - Expose `truncated: true` + `kept_lines: int` + `total_lines: int` when a `_truncation` entry is present, and `truncated: false` + `kept_lines: null` + `total_lines: null` when absent. Do NOT match `"Truncated content at N of M lines"` regexes.
+     - Read `truncation` maps (`{"kept_lines": int, "total_lines": int}` — no leading underscore):
+       - Package `README.md`: read `source.truncation["README.md"]` when `readme_source == "package"`, or `release.truncation["README.md"]` when `readme_source == "release"`, or `metadata.truncation["readme"]` when `readme_source == "repo_root"`.
+       - Package `CHANGELOG.rst`: read `"CHANGELOG.rst"` from the `truncation` map of whichever resource dict (`source` or `release`) provided `changelog`.
+       - Repo `contributing`: read `metadata.truncation["contributing"]`.
+     - Expose `truncated: true` + `kept_lines: int` + `total_lines: int` when a `truncation` entry is present, and `truncated: false` + `kept_lines: null` + `total_lines: null` when absent. Do NOT match `"Truncated content at N of M lines"` regexes.
 
 ### 3.3 `package.xml` Parsing (REP-127 / REP-140 / REP-149)
 Both Python (`catkin_pkg`) and Rust (`quick-xml`) MUST produce identical parsed results:
@@ -190,7 +191,7 @@ For each package with `plugin_definitions` (`{xml_path: xml_str | null}`):
 - If an XML string is malformed, log a warning to `stderr` and skip that XML file rather than failing ingestion.
 
 ### 3.5 Interface Definitions & Launch Summaries
-- **`msg_definitions`, `srv_definitions`, `action_definitions`**: maps `{rel_path: str | null}` inside `source_repo_resources.<repo>.<pkg>`.
+- **`msg_definitions`, `srv_definitions`, `action_definitions`**: maps `{rel_path: str | null}` inside `repositories.<repo>.packages.<pkg>.source`.
   - `has_definition = definitions_map.get(path) is not None` (an empty string `""` counts as present if non-null, though typical files are non-empty).
 - **`launch_summaries`**: map `{rel_path: launch_summary | null}` matching `$defs/launch_summary`:
   - `format`: `"python"` | `"xml"` | `"yaml"`
@@ -227,9 +228,9 @@ When top-level `rosdep_resources` is present in a distro cache:
 ### 3.8 Deterministic URL Synthesis
 Let `clean_uri` normalize `git@host:owner/repo(.git)` → `https://host/owner/repo`, `git://host/path(.git)` → `https://host/path`, and strip trailing `/` and trailing `.git` from `http(s)://` URIs.
 Let `browse_ref` be:
-- For source/doc repos: `source.version` (or `doc.version`), falling back to `_ref` if `version` is `null`/`"HEAD"`/`"REMOTE_HEAD"`.
+- For source/doc repos: `source.version` (or `doc.version`), falling back to `metadata.ref` if `version` is `null`/`"HEAD"`/`"REMOTE_HEAD"`.
 - For release-only repos: `release.tags.release` expanded with `{package}`, `{version}`, `{upstream_version}` (`version.split('-')[0]`), falling back to `release.version`.
-Let `raw_ref` be `_ref` (from `source_repo_resources`) if non-empty, else `browse_ref`.
+Let `raw_ref` be `metadata.ref` if non-empty, else `browse_ref`.
 Let `pkg_subpath` be `package_path.strip("/")` (empty if `""` or `"."`).
 
 | Host | Repo `browse_uri` | Repo `raw_uri` |
@@ -244,7 +245,7 @@ Let `pkg_subpath` be `package_path.strip("/")` (empty if `""` or `"."`).
 - File / interface / plugin XML / doc URLs (given relative path `rel_path` within package, e.g. `msg/LaserScan.msg`, `global_planner_plugin.xml`, `README.md`):
   - `browse_uri`: `{pkg_browse_uri}/{rel_path}` (for standard hosts)
   - `raw_uri`: `{pkg_raw_uri}/{rel_path}` (or `null` if `pkg_raw_uri` is `null`).
-  - For repo-root `contributing` (or repo-root `readme` when `readme_source == "repo_root"`): `{repo_browse_uri}/{filename}` and `{repo_raw_uri}/{filename}` (`filename` inferred as `README.rst` / `CONTRIBUTING.rst` if content looks like RST (`.. `, `` `_ ``, `::\n`), else `README.md` / `CONTRIBUTING.md`, or `README.md` for package-level).
+  - For repo-root `contributing` (or repo-root `readme` when `readme_source == "repo_root"`): `{repo_browse_uri}/{filename}` and `{repo_raw_uri}/{filename}`, where `filename` uses `metadata.readme_filename` / `metadata.contributing_filename` whenever present and non-empty, falling back to RST content heuristic (`.. `, `` `_ ``, `::\n` → `README.rst` / `CONTRIBUTING.rst`, else `README.md` / `CONTRIBUTING.md`) only when omitted/null.
 - **`docs_uri`**:
   - If resolved `distribution_type == "ros1"`: `https://docs.ros.org/en/{distro}/api/{pkg}/html/`
   - Otherwise (all ROS 2 / default): `https://docs.ros.org/en/{distro}/p/{pkg}/`
@@ -296,7 +297,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   ]
 }
 ```
-(`distros` sorted by name; `last_updated` = max `_last_update_time` in that distro's `source_repo_resources`, or `loaded_at` if none; `plugin_count` = total parsed `plugin_classes` across all packages in distro; `interface_definition_count` = total non-null definitions across `msg_definitions`, `srv_definitions`, `action_definitions`; `launch_summary_count` = total non-null entries in `launch_summaries`.)
+(`distros` sorted by name; `last_updated` = top-level `generated_at` in the Format 3 cache, falling back to max `metadata.last_update_time` across `repositories` or `loaded_at` if absent/empty; `plugin_count` = total parsed `plugin_classes` across all packages in distro; `interface_definition_count` = total non-null definitions across `msg_definitions`, `srv_definitions`, `action_definitions`; `launch_summary_count` = total non-null entries in `launch_summaries`.)
 
 ### 4.2 `search_packages`
 - **Arguments**:
@@ -450,7 +451,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   }
 }
 ```
-(`docs.contributing_truncated`, `docs.contributing_kept_lines`, and `docs.contributing_total_lines` reflect repo-level `_truncation["_contributing"]`; all `*_truncated`, `*_kept_lines`, and `*_total_lines` fields are required.)
+(`docs.contributing_truncated`, `docs.contributing_kept_lines`, and `docs.contributing_total_lines` reflect repo-level `metadata.truncation["contributing"]`; all `*_truncated`, `*_kept_lines`, and `*_total_lines` fields are required.)
 
 ### 4.4 `get_package_docs`
 - **Arguments**:
@@ -609,7 +610,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
 
 ### 4.8 `get_repo`
 - **Arguments**: `repo: str`, `distro: str | None = None`
-- **Returns** (also succeeds for repos present only in `failed_source_repos`):
+- **Returns** (also succeeds for repos present with `source_failure` only and no `distribution` block):
 ```json
 {
   "distro": "rolling",
@@ -644,7 +645,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   }
 }
 ```
-When a repo appears in `failed_source_repos`, `failed_info` is `{"url": "...", "version": ..., "failed_at": "...", "permanent": ..., "error": ...}`.
+When a repo has a non-null `source_failure`, `failed_info` is `{"url": "...", "version": ..., "failed_at": "...", "permanent": ..., "error": ...}`.
 
 ### 4.9 `compare_package_distros`
 - **Arguments**: `package: str`

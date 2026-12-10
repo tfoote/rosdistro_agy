@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate deterministic offline Format 3 JSON + zstd extended cache fixtures,
+"""Generate deterministic offline Format 3 JSON + gzip colocated extended cache fixtures,
 negative fixtures, and catkin_pkg-derived golden_expected.json for cross-implementation conformance.
 """
 
@@ -13,24 +13,18 @@ import xml.etree.ElementTree as ET
 from catkin_pkg.package import parse_package_string
 from jsonschema import Draft202012Validator
 import yaml
-import zstandard
 
 FIXTURES_DIR = Path(__file__).resolve().parent
 INVALID_DIR = FIXTURES_DIR / "invalid"
 SCHEMA_PATH = FIXTURES_DIR.parent / "rosdistro_cache_3.schema.json"
-ZSTD_WINDOW_LOG = 27
 
 
-def compress_zstd(data_bytes: bytes) -> bytes:
-    params = zstandard.ZstdCompressionParameters.from_level(
-        3, enable_ldm=True, window_log=ZSTD_WINDOW_LOG
-    )
-    return zstandard.ZstdCompressor(compression_params=params).compress(data_bytes)
+def compress_gzip(data_bytes: bytes) -> bytes:
+    return gzip.compress(data_bytes, compresslevel=9, mtime=0)
 
 
-def decompress_zstd(data_bytes: bytes) -> bytes:
-    with zstandard.ZstdDecompressor().stream_reader(data_bytes) as reader:
-        return reader.read()
+def decompress_gzip(data_bytes: bytes) -> bytes:
+    return gzip.decompress(data_bytes)
 
 
 def make_cache_config():
@@ -172,7 +166,7 @@ def make_long_readme(title, body):
 
 
 def build_rosdep_resources(ubuntu_codename):
-    ts = "2026-12-01T00:00:00+00:00"
+    ts = "2026-12-01T00:00:00Z"
     sources = [
         "https://raw.githubusercontent.com/ros/rosdistro/master/rosdep/osx-homebrew.yaml",
         "https://raw.githubusercontent.com/ros/rosdistro/master/rosdep/base.yaml",
@@ -445,11 +439,85 @@ def build_rosdep_resources(ubuntu_codename):
         },
     }
     return {
-        "_last_update_time": ts,
+        "last_update_time": ts,
         "sources": sources,
         "provider_state": provider_state,
         "keys": keys,
     }
+
+
+def _export_pkg_dict(pkg_dict):
+    out = {}
+    for k, v in pkg_dict.items():
+        if k in ("_truncation", "truncation"):
+            if isinstance(v, dict) and v:
+                out["truncation"] = copy.deepcopy(v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _colocate_repositories(dist_repos, release_resources, source_repo_resources, failed_source_repos):
+    """Build PR #221 colocated Shape A repositories map from distribution/release/source/failed dicts."""
+    rel_pkg_to_repo = {}
+    for repo_name, r_spec in dist_repos.items():
+        rel_spec = r_spec.get("release")
+        if isinstance(rel_spec, dict):
+            for pkg_name in (rel_spec.get("packages") or [repo_name]):
+                rel_pkg_to_repo[pkg_name] = repo_name
+
+    src_pkg_to_repo = {}
+    for repo_name, r_cache in source_repo_resources.items():
+        for k, v in r_cache.items():
+            if not k.startswith("_") and isinstance(v, dict):
+                src_pkg_to_repo.setdefault(k, repo_name)
+
+    rel_pkgs_by_repo = {}
+    for pkg_name, pkg_data in release_resources.items():
+        owner = rel_pkg_to_repo.get(pkg_name) or src_pkg_to_repo.get(pkg_name) or pkg_name
+        rel_pkgs_by_repo.setdefault(owner, {})[pkg_name] = pkg_data
+
+    all_repos = sorted(
+        set(dist_repos.keys())
+        | set(source_repo_resources.keys())
+        | set(failed_source_repos.keys())
+        | set(rel_pkgs_by_repo.keys())
+    )
+    out = {}
+    for repo_name in all_repos:
+        entry = {}
+        if repo_name in dist_repos:
+            entry["distribution"] = copy.deepcopy(dist_repos[repo_name])
+        if repo_name in source_repo_resources:
+            r_cache = source_repo_resources[repo_name]
+            meta = {}
+            for k, v in r_cache.items():
+                if not k.startswith("_"):
+                    continue
+                if k == "_truncation":
+                    if isinstance(v, dict) and v:
+                        meta["truncation"] = {
+                            (tk[1:] if tk.startswith("_") else tk): copy.deepcopy(tv)
+                            for tk, tv in v.items()
+                        }
+                else:
+                    meta[k[1:]] = copy.deepcopy(v)
+            meta.setdefault("ref", None)
+            entry["metadata"] = meta
+
+        packages = {}
+        for pkg_name, pkg_data in sorted(rel_pkgs_by_repo.get(repo_name, {}).items()):
+            packages.setdefault(pkg_name, {})["release"] = _export_pkg_dict(pkg_data)
+        if repo_name in source_repo_resources:
+            r_cache = source_repo_resources[repo_name]
+            for pkg_name in sorted(k for k, v in r_cache.items() if not k.startswith("_") and isinstance(v, dict)):
+                packages.setdefault(pkg_name, {})["source"] = _export_pkg_dict(r_cache[pkg_name])
+        entry["packages"] = packages
+
+        if repo_name in failed_source_repos:
+            entry["source_failure"] = copy.deepcopy(failed_source_repos[repo_name])
+        out[repo_name] = entry
+    return out
 
 
 def build_distro_cache(distro, ver_bump, dist_meta):
@@ -1212,6 +1280,7 @@ def build_distro_cache(distro, ver_bump, dist_meta):
             "_tags": ["navigation", "nav2", "planning", "ros2"],
             "_last_commit_time": "2026-11-29T18:45:00Z",
             "_contributing": "# Contributing to Navigation2\n\nPlease follow ROS 2 C++ style guidelines and include unit tests.\n",
+            "_contributing_filename": "CONTRIBUTING.md",
             "nav2_msgs": {
                 "package_path": "nav2_msgs",
                 "package.xml": nav2_msgs_xml,
@@ -1266,6 +1335,7 @@ def build_distro_cache(distro, ver_bump, dist_meta):
             "_tags": ["slam", "lidar", "mapping", "ros2"],
             "_last_commit_time": "2026-11-27T14:10:00Z",
             "_contributing": slam_contributing,
+            "_contributing_filename": "CONTRIBUTING.md",
             "slam_toolbox": {
                 "package_path": "",
                 "package.xml": slam_xml,
@@ -1373,7 +1443,9 @@ def build_distro_cache(distro, ver_bump, dist_meta):
             "_tags": ["lidar", "pointcloud", "laserscan", "ros2"],
             "_last_commit_time": "2026-10-20T07:45:00Z",
             "_readme": pc2scan_root_readme,
+            "_readme_filename": "README.rst",
             "_contributing": pc2scan_contributing,
+            "_contributing_filename": "CONTRIBUTING.rst",
             "_truncation": {
                 "_readme": pc2scan_root_trunc,
                 "_contributing": pc2scan_contrib_trunc,
@@ -1441,14 +1513,18 @@ def build_distro_cache(distro, ver_bump, dist_meta):
         "type": "cache",
         "version": 3,
         "name": distro,
+        "generated_at": "2026-12-01T00:00:00Z",
         "distribution_type": dist_meta["distribution_type"],
         "distribution_status": dist_meta["distribution_status"],
         "python_version": dist_meta["python_version"],
+        "release_platforms": {"ubuntu": [dist_meta["ubuntu"]]},
         "config": make_cache_config(),
-        "distribution_file": dist_file,
-        "release_resources": release_resources,
-        "source_repo_resources": source_repo_resources,
-        "failed_source_repos": failed_source_repos,
+        "repositories": _colocate_repositories(
+            repositories,
+            release_resources,
+            source_repo_resources,
+            failed_source_repos,
+        ),
         "rosdep_resources": build_rosdep_resources(dist_meta["ubuntu"]),
     }
 
@@ -1481,16 +1557,15 @@ def build_eol_cache(distro, dist_meta):
         "type": "cache",
         "version": 3,
         "name": distro,
+        "generated_at": "2025-01-01T00:00:00Z",
         "distribution_type": dist_meta["distribution_type"],
         "distribution_status": dist_meta["distribution_status"],
         "python_version": dist_meta["python_version"],
+        "release_platforms": {"ubuntu": [dist_meta["ubuntu"]]},
         "config": cfg,
-        "distribution_file": {
-            "type": "distribution",
-            "version": 2,
-            "release_platforms": {"ubuntu": [dist_meta["ubuntu"]]},
-            "repositories": {
-                pkg_name: {
+        "repositories": {
+            pkg_name: {
+                "distribution": {
                     "source": {"type": "git", "url": repo_url, "version": distro},
                     "release": {
                         "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
@@ -1498,32 +1573,34 @@ def build_eol_cache(distro, dist_meta):
                         "version": "1.0.0-1",
                     },
                     "status": "end-of-life",
-                }
-            },
-        },
-        "release_resources": {pkg_name: {"version": "1.0.0-1", "package.xml": pkg_xml}},
-        "source_repo_resources": {
-            pkg_name: {
-                "_ref": ("f" * 40),
-                "_last_update_time": "2025-01-01T00:00:00Z",
-                "_stars": 5,
-                "_description": f"Legacy {distro} package",
-                "_tags": [distro],
-                "_last_commit_time": "2024-06-01T00:00:00Z",
-                pkg_name: {
-                    "package_path": "",
-                    "package.xml": pkg_xml,
-                    "launch_files": [],
-                    "msg_files": [],
-                    "srv_files": [],
-                    "action_files": [],
+                },
+                "metadata": {
+                    "ref": ("f" * 40),
+                    "last_update_time": "2025-01-01T00:00:00Z",
+                    "stars": 5,
+                    "description": f"Legacy {distro} package",
+                    "tags": [distro],
+                    "last_commit_time": "2024-06-01T00:00:00Z",
+                },
+                "packages": {
+                    pkg_name: {
+                        "release": {"version": "1.0.0-1", "package.xml": pkg_xml},
+                        "source": {
+                            "package_path": "",
+                            "package.xml": pkg_xml,
+                            "launch_files": [],
+                            "msg_files": [],
+                            "srv_files": [],
+                            "action_files": [],
+                        },
+                    }
                 },
             }
         },
     }
 
 
-def write_json_and_zst(data, json_path=None, zst_path=None):
+def write_json_and_gz(data, json_path=None, gz_path=None):
     raw_json = json.dumps(
         data,
         separators=(",", ":"),
@@ -1533,8 +1610,8 @@ def write_json_and_zst(data, json_path=None, zst_path=None):
     ).encode("utf-8")
     if json_path is not None:
         json_path.write_bytes(raw_json)
-    if zst_path is not None:
-        zst_path.write_bytes(compress_zstd(raw_json))
+    if gz_path is not None:
+        gz_path.write_bytes(compress_gzip(raw_json))
     return raw_json
 
 
@@ -1671,11 +1748,7 @@ def extract_rosdep_summary(resolved):
 
 
 def compute_golden_for_distro(distro, cache_data, dist_meta):
-    dist_file = cache_data["distribution_file"]
-    repos_raw = dist_file["repositories"]
-    rel_res = cache_data.get("release_resources") or {}
-    src_repos = cache_data.get("source_repo_resources") or {}
-    failed_repos = cache_data.get("failed_source_repos") or {}
+    repos_map = cache_data.get("repositories") or {}
     rosdep_res = cache_data.get("rosdep_resources")
 
     eff_dist_type = cache_data.get("distribution_type") or dist_meta["distribution_type"]
@@ -1690,9 +1763,17 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
 
     pkg_records = {}
     repo_records = {}
+    failed_count = 0
 
-    for repo_name in sorted(repos_raw.keys()):
-        r_spec = repos_raw[repo_name]
+    for repo_name in sorted(repos_map.keys()):
+        repo_entry = repos_map[repo_name]
+        r_spec = repo_entry.get("distribution") or {}
+        r_meta = repo_entry.get("metadata") or {}
+        pkgs_entry = repo_entry.get("packages") or {}
+        source_failure = repo_entry.get("source_failure")
+        if isinstance(source_failure, dict):
+            failed_count += 1
+
         src_spec = r_spec.get("source")
         doc_spec = r_spec.get("doc")
         rel_spec = r_spec.get("release")
@@ -1703,8 +1784,7 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
         uri = active_spec["url"]
         vcs_type = active_spec.get("type", "git")
 
-        r_cache = src_repos.get(repo_name) or {}
-        ref = r_cache.get("_ref")
+        ref = r_meta.get("ref")
         if src_spec or doc_spec:
             spec_ver = active_spec.get("version")
             version = str(ref) if (spec_ver in (None, "HEAD", "REMOTE_HEAD") and ref) else str(spec_ver or "HEAD")
@@ -1721,15 +1801,17 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
                 version = str(release_version or "HEAD")
 
         urls_info = synthesize_urls(uri, vcs_type, version, ref or version, "", distro, "", eff_dist_type)
-        raw_pkgs = {k: v for k, v in r_cache.items() if not k.startswith("_") and isinstance(v, dict)}
         pkg_names_here = []
 
-        repo_trunc = r_cache.get("_truncation") or {}
-        contrib_trunc = repo_trunc.get("_contributing")
+        repo_trunc = r_meta.get("truncation") or {}
+        contrib_trunc = repo_trunc.get("contributing")
+        rel_pkgs_list = (rel_spec.get("packages") or [repo_name]) if rel_spec else []
+        tag_tpl = (rel_spec.get("tags") or {}).get("release") if rel_spec else None
 
-        if raw_pkgs:
-            for p_name, p_data in sorted(raw_pkgs.items()):
-                r_p = rel_res.get(p_name) or {}
+        for p_name, p_entry in sorted(pkgs_entry.items()):
+            p_data = p_entry.get("source")
+            r_p = p_entry.get("release") or {}
+            if isinstance(p_data, dict):
                 pkg_xml = p_data.get("package.xml") or r_p.get("package.xml")
                 if not pkg_xml:
                     continue
@@ -1737,8 +1819,8 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
                     pkg_xml = pkg_xml.replace(":{version}", release_version.split("-")[0])
                 pkg_path = p_data["package_path"]
 
-                p_trunc = p_data.get("_truncation") or {}
-                r_trunc = r_p.get("_truncation") or {}
+                p_trunc = p_data.get("truncation") or {}
+                r_trunc = r_p.get("truncation") or {}
 
                 readme = p_data.get("README.md")
                 readme_source = "package" if readme else None
@@ -1747,10 +1829,10 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
                     readme = r_p["README.md"]
                     readme_source = "release"
                     readme_trunc = r_trunc.get("README.md")
-                if readme is None and pkg_path in ("", ".") and r_cache.get("_readme"):
-                    readme = r_cache["_readme"]
+                if readme is None and pkg_path in ("", ".") and r_meta.get("readme"):
+                    readme = r_meta["readme"]
                     readme_source = "repo_root"
-                    readme_trunc = repo_trunc.get("_readme")
+                    readme_trunc = repo_trunc.get("readme")
 
                 changelog = p_data.get("CHANGELOG.rst")
                 changelog_trunc = p_trunc.get("CHANGELOG.rst") if changelog else None
@@ -1767,8 +1849,8 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
                     "readme_trunc": readme_trunc,
                     "changelog": changelog,
                     "changelog_trunc": changelog_trunc,
-                    "contributing": r_cache.get("_contributing"),
-                    "contributing_trunc": contrib_trunc if r_cache.get("_contributing") else None,
+                    "contributing": r_meta.get("contributing"),
+                    "contributing_trunc": contrib_trunc if r_meta.get("contributing") else None,
                     "launch_files": list(p_data.get("launch_files") or r_p.get("launch_files") or []),
                     "msg_files": list(p_data.get("msg_files") or r_p.get("msg_files") or []),
                     "srv_files": list(p_data.get("srv_files") or r_p.get("srv_files") or []),
@@ -1785,23 +1867,17 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
                     "released": released,
                     "release_version": release_version,
                     "repo_status": r_spec.get("status"),
-                    "stars": r_cache.get("_stars"),
-                    "tags": list(r_cache.get("_tags") or []),
-                    "repo_desc": r_cache.get("_description"),
-                    "last_commit_time": r_cache.get("_last_commit_time"),
+                    "stars": r_meta.get("stars"),
+                    "tags": list(r_meta.get("tags") or []),
+                    "repo_desc": r_meta.get("description"),
+                    "last_commit_time": r_meta.get("last_commit_time"),
                 }
                 pkg_names_here.append(p_name)
-        elif rel_spec is not None:
-            rel_pkgs = rel_spec.get("packages") or [repo_name]
-            for p_name in sorted(rel_pkgs):
-                r_p = rel_res.get(p_name)
-                if not isinstance(r_p, dict) or not r_p.get("package.xml"):
-                    continue
+            elif isinstance(r_p, dict) and r_p.get("package.xml"):
                 pkg_xml = r_p["package.xml"]
                 if release_version and ":{version}" in pkg_xml:
                     pkg_xml = pkg_xml.replace(":{version}", release_version.split("-")[0])
-                pkg_path = "" if len(rel_pkgs) == 1 else p_name
-                tag_tpl = (rel_spec.get("tags") or {}).get("release")
+                pkg_path = "" if len(rel_pkgs_list) <= 1 else p_name
                 b_ref = (
                     tag_tpl.replace("{package}", p_name)
                     .replace("{version}", release_version)
@@ -1809,7 +1885,7 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
                     if tag_tpl and release_version
                     else version
                 )
-                r_trunc = r_p.get("_truncation") or {}
+                r_trunc = r_p.get("truncation") or {}
                 pkg_records[p_name] = {
                     "repo_name": repo_name,
                     "pkg_path": pkg_path,
@@ -1852,15 +1928,15 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
             "ref": ref,
             "released": released,
             "status": r_spec.get("status"),
-            "stars": r_cache.get("_stars"),
-            "tags": list(r_cache.get("_tags") or []),
-            "description": r_cache.get("_description"),
-            "last_commit_time": r_cache.get("_last_commit_time"),
-            "last_update_time": r_cache.get("_last_update_time"),
+            "stars": r_meta.get("stars"),
+            "tags": list(r_meta.get("tags") or []),
+            "description": r_meta.get("description"),
+            "last_commit_time": r_meta.get("last_commit_time"),
+            "last_update_time": r_meta.get("last_update_time"),
             "packages": sorted(pkg_names_here),
-            "has_readme": bool(r_cache.get("_readme")),
-            "has_contributing": bool(r_cache.get("_contributing")),
-            "failed_info": failed_repos.get(repo_name),
+            "has_readme": bool(r_meta.get("readme")),
+            "has_contributing": bool(r_meta.get("contributing")),
+            "failed_info": source_failure,
             "links": {
                 "browse_uri": urls_info["repo_browse_uri"],
                 "raw_uri": urls_info["repo_raw_uri"],
@@ -2091,9 +2167,10 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
         "distribution_type": eff_dist_type,
         "distribution_status": eff_dist_status,
         "python_version": eff_py_ver,
+        "last_updated": cache_data["generated_at"],
         "package_count": len(parsed_packages),
         "repo_count": len(repo_records),
-        "failed_repo_count": len(failed_repos),
+        "failed_repo_count": failed_count,
         "has_rosdep": isinstance(rosdep_res, dict),
         "rosdep_key_count": len(rosdep_golden),
         "plugin_count": total_plugins,
@@ -2108,58 +2185,79 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
 
 def generate_invalid_fixtures(base_valid):
     INVALID_DIR.mkdir(parents=True, exist_ok=True)
+    # Remove stale legacy invalid fixtures from prior split-layout revisions
+    stale = INVALID_DIR / "empty_distribution_file.json"
+    if stale.exists():
+        stale.unlink()
 
     # 1. v2_cache.json
+    dist_repos = {
+        rname: rentry["distribution"]
+        for rname, rentry in base_valid["repositories"].items()
+        if isinstance(rentry.get("distribution"), dict)
+    }
+    rel_xmls = {}
+    for rentry in base_valid["repositories"].values():
+        for pname, pentry in (rentry.get("packages") or {}).items():
+            rel = pentry.get("release")
+            if isinstance(rel, dict) and rel.get("package.xml"):
+                rel_xmls[pname] = rel["package.xml"]
     v2_data = {
         "type": "cache",
         "version": 2,
         "name": "rolling",
-        "distribution_file": base_valid["distribution_file"],
-        "release_package_xmls": {
-            k: v["package.xml"]
-            for k, v in base_valid["release_resources"].items()
-            if v.get("package.xml")
+        "distribution_file": {
+            "type": "distribution",
+            "version": 2,
+            "release_platforms": base_valid.get("release_platforms"),
+            "repositories": dist_repos,
         },
+        "release_package_xmls": rel_xmls,
         "source_repo_package_xmls": {},
     }
-    write_json_and_zst(v2_data, json_path=INVALID_DIR / "v2_cache.json")
+    write_json_and_gz(v2_data, json_path=INVALID_DIR / "v2_cache.json")
 
     # 2. missing_config.json
     no_cfg = copy.deepcopy(base_valid)
     del no_cfg["config"]
-    write_json_and_zst(no_cfg, json_path=INVALID_DIR / "missing_config.json")
+    write_json_and_gz(no_cfg, json_path=INVALID_DIR / "missing_config.json")
 
     # 3. extra_top_level_key.json
     extra_top = copy.deepcopy(base_valid)
     extra_top["unexpected_extra_key"] = {"hello": "world"}
-    write_json_and_zst(extra_top, json_path=INVALID_DIR / "extra_top_level_key.json")
+    write_json_and_gz(extra_top, json_path=INVALID_DIR / "extra_top_level_key.json")
 
     # 4. missing_repo_ref.json
     no_ref = copy.deepcopy(base_valid)
-    del no_ref["source_repo_resources"]["rclcpp"]["_ref"]
-    write_json_and_zst(no_ref, json_path=INVALID_DIR / "missing_repo_ref.json")
+    del no_ref["repositories"]["rclcpp"]["metadata"]["ref"]
+    write_json_and_gz(no_ref, json_path=INVALID_DIR / "missing_repo_ref.json")
 
-    # 5. missing_package_path.json (Item #4)
+    # 5. missing_package_path.json
     no_pkg_path = copy.deepcopy(base_valid)
-    del no_pkg_path["source_repo_resources"]["rclcpp"]["rclcpp"]["package_path"]
-    write_json_and_zst(no_pkg_path, json_path=INVALID_DIR / "missing_package_path.json")
+    del no_pkg_path["repositories"]["rclcpp"]["packages"]["rclcpp"]["source"]["package_path"]
+    write_json_and_gz(no_pkg_path, json_path=INVALID_DIR / "missing_package_path.json")
 
-    # 6. empty_pkg_key.json (Item #4)
+    # 6. empty_pkg_key.json
     empty_key = copy.deepcopy(base_valid)
-    empty_key["source_repo_resources"]["rclcpp"][""] = empty_key["source_repo_resources"]["rclcpp"].pop("rclcpp")
-    write_json_and_zst(empty_key, json_path=INVALID_DIR / "empty_pkg_key.json")
+    empty_key["repositories"]["rclcpp"]["packages"][""] = empty_key["repositories"]["rclcpp"]["packages"].pop("rclcpp")
+    write_json_and_gz(empty_key, json_path=INVALID_DIR / "empty_pkg_key.json")
 
-    # 7. empty_distribution_file.json (Item #5)
-    empty_df = copy.deepcopy(base_valid)
-    empty_df["distribution_file"] = {}
-    write_json_and_zst(empty_df, json_path=INVALID_DIR / "empty_distribution_file.json")
+    # 7. missing_generated_at.json
+    no_gen = copy.deepcopy(base_valid)
+    del no_gen["generated_at"]
+    write_json_and_gz(no_gen, json_path=INVALID_DIR / "missing_generated_at.json")
 
-    # 8. invalid_truncation.json (Item #8)
+    # 8. invalid_distribution_repo.json
+    bad_dist = copy.deepcopy(base_valid)
+    del bad_dist["repositories"]["rclcpp"]["distribution"]["source"]["url"]
+    write_json_and_gz(bad_dist, json_path=INVALID_DIR / "invalid_distribution_repo.json")
+
+    # 9. invalid_truncation.json
     bad_trunc = copy.deepcopy(base_valid)
-    bad_trunc["source_repo_resources"]["slam_toolbox"]["slam_toolbox"]["_truncation"]["README.md"]["total_lines"] = 0
-    write_json_and_zst(bad_trunc, json_path=INVALID_DIR / "invalid_truncation.json")
+    bad_trunc["repositories"]["slam_toolbox"]["packages"]["slam_toolbox"]["source"]["truncation"]["README.md"]["total_lines"] = 0
+    write_json_and_gz(bad_trunc, json_path=INVALID_DIR / "invalid_truncation.json")
 
-    # 9. legacy_yaml_cache.yaml.gz (Format 3 YAML must be rejected)
+    # 10. legacy_yaml_cache.yaml.gz (Format 3 YAML must be rejected)
     yaml_bytes = yaml.safe_dump(base_valid, sort_keys=False).encode("utf-8")
     with gzip.open(INVALID_DIR / "legacy_yaml_cache.yaml.gz", "wb") as f:
         f.write(yaml_bytes)
@@ -2178,8 +2276,8 @@ def main():
         "noetic": {"distribution_status": "end-of-life", "distribution_type": "ros1", "python_version": 3, "ubuntu": "focal"},
     }
 
-    # Index file: explicit .json.zst on humble/rolling/iron/noetic,
-    # and ONLY distribution_cache on jazzy to test _derive_extended_cache_url -> jazzy-extended-cache.json.zst!
+    # Index file: explicit .json.gz on humble/rolling/iron/noetic,
+    # and ONLY distribution_cache on jazzy to test _derive_extended_cache_url -> jazzy-extended-cache.json.gz!
     index_data = {
         "type": "index",
         "version": 4,
@@ -2187,7 +2285,7 @@ def main():
             "humble": {
                 "distribution": ["humble/distribution.yaml"],
                 "distribution_cache": "humble-cache.yaml.gz",
-                "extended_distribution_cache": "humble-extended-cache.json.zst",
+                "extended_distribution_cache": "humble-extended-cache.json.gz",
                 "distribution_status": "active",
                 "distribution_type": "ros2",
                 "python_version": 3,
@@ -2202,7 +2300,7 @@ def main():
             "rolling": {
                 "distribution": ["rolling/distribution.yaml"],
                 "distribution_cache": "rolling-cache.yaml.gz",
-                "extended_distribution_cache": "rolling-extended-cache.json.zst",
+                "extended_distribution_cache": "rolling-extended-cache.json.gz",
                 "distribution_status": "rolling",
                 "distribution_type": "ros2",
                 "python_version": 3,
@@ -2210,7 +2308,7 @@ def main():
             "iron": {
                 "distribution": ["iron/distribution.yaml"],
                 "distribution_cache": "iron-cache.yaml.gz",
-                "extended_distribution_cache": "iron-extended-cache.json.zst",
+                "extended_distribution_cache": "iron-extended-cache.json.gz",
                 "distribution_status": "end-of-life",
                 "distribution_type": "ros2",
                 "python_version": 3,
@@ -2218,7 +2316,7 @@ def main():
             "noetic": {
                 "distribution": ["noetic/distribution.yaml"],
                 "distribution_cache": "noetic-cache.yaml.gz",
-                "extended_distribution_cache": "noetic-extended-cache.json.zst",
+                "extended_distribution_cache": "noetic-extended-cache.json.gz",
                 "distribution_status": "end-of-life",
                 "distribution_type": "ros1",
                 "python_version": 3,
@@ -2237,6 +2335,10 @@ def main():
         "distros": {},
     }
 
+    # Remove stale legacy .json.zst fixtures
+    for old_zst in FIXTURES_DIR.glob("*-extended-cache.json.zst"):
+        old_zst.unlink()
+
     rolling_cache = None
     for distro, meta in dist_metas.items():
         if distro in ("humble", "jazzy", "rolling"):
@@ -2247,12 +2349,12 @@ def main():
         validator.validate(cache_data)
 
         json_out = FIXTURES_DIR / f"{distro}-extended-cache.json" if distro == "rolling" else None
-        zst_out = FIXTURES_DIR / f"{distro}-extended-cache.json.zst"
-        raw_json = write_json_and_zst(cache_data, json_path=json_out, zst_path=zst_out)
+        gz_out = FIXTURES_DIR / f"{distro}-extended-cache.json.gz"
+        raw_json = write_json_and_gz(cache_data, json_path=json_out, gz_path=gz_out)
 
-        # Round-trip zstd & JSON check
-        roundtrip_bytes = decompress_zstd(zst_out.read_bytes())
-        assert roundtrip_bytes == raw_json, f"zstd roundtrip mismatch for {distro}"
+        # Round-trip gzip & JSON check
+        roundtrip_bytes = decompress_gzip(gz_out.read_bytes())
+        assert roundtrip_bytes == raw_json, f"gzip roundtrip mismatch for {distro}"
         reloaded = json.loads(roundtrip_bytes.decode("utf-8"))
         validator.validate(reloaded)
 

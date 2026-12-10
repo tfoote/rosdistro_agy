@@ -161,7 +161,7 @@ impl IngestionClient {
     pub async fn validate_all(&mut self, validator: &CacheSchemaValidator) -> Result<Vec<String>> {
         let targets = self.resolve_targets_fresh().await?;
         if targets.is_empty() {
-            bail!("no Format 3 extended cache (.json / .json.zst) files discovered");
+            bail!("no Format 3 extended cache (.json / .json.gz) files discovered");
         }
         let mut validated = Vec::with_capacity(targets.len());
         for target in &targets {
@@ -177,7 +177,7 @@ impl IngestionClient {
     }
 
     /// Perform conditional refresh (HTTP `If-None-Match` / `If-Modified-Since` or local mtime + SHA-256).
-    /// On ANY error (network, zstd/JSON, or Draft 2020-12 validation), internal cached state is untouched
+    /// On ANY error (network, gzip/JSON, or Draft 2020-12 validation), internal cached state is untouched
     /// so the caller continues serving the last known-good snapshot.
     pub async fn refresh(
         &mut self,
@@ -569,7 +569,7 @@ fn read_local_conditional(path: &Path, prev: Option<&LocalFileState>) -> Result<
 }
 
 /// Validate standalone positional Format 3 cache files (`--validate-only [CACHE_FILES...]`).
-/// Strictly accepts `.json` and `.json.zst` and rejects YAML / gzip files.
+/// Strictly accepts `.json` and `.json.gz` and rejects YAML / zstd files.
 pub fn validate_local_files(
     files: &[PathBuf],
     validator: &CacheSchemaValidator,
@@ -587,9 +587,9 @@ pub fn validate_local_files(
     Ok(validated)
 }
 
-/// Scan `--cache-dir` ONLY for `<distro>-extended-cache.json` and `.json.zst`,
-/// deduplicating per distro (preferring `.json` over `.json.zst`) per contract §1.2.
-/// Ignores `index-v4.yaml`, `<distro>-cache.yaml(.gz)`, and deprecated `.yaml(.gz)` caches.
+/// Scan `--cache-dir` ONLY for `<distro>-extended-cache.json` and `.json.gz`,
+/// deduplicating per distro (preferring `.json` over `.json.gz`) per contract §1.2.
+/// Ignores `index-v4.yaml`, `<distro>-cache.yaml(.gz)`, deprecated `.yaml(.gz)`, and `.json.zst` caches.
 pub fn discover_cache_dir(
     cache_dir: &Path,
     distros_filter: Option<&str>,
@@ -618,10 +618,10 @@ pub fn discover_cache_dir(
 
         if let Some(distro) = fname.strip_suffix("-extended-cache.json") {
             if !distro.is_empty() {
-                // Uncompressed .json always wins over .json.zst
+                // Uncompressed .json always wins over .json.gz
                 discovered.insert(distro.to_string(), (path, true));
             }
-        } else if let Some(distro) = fname.strip_suffix("-extended-cache.json.zst")
+        } else if let Some(distro) = fname.strip_suffix("-extended-cache.json.gz")
             && !distro.is_empty()
         {
             discovered
@@ -632,7 +632,7 @@ pub fn discover_cache_dir(
 
     if discovered.is_empty() {
         bail!(
-            "no '<distro>-extended-cache.json(.zst)' files found in {} (Format 3 YAML caches are not supported)",
+            "no '<distro>-extended-cache.json(.gz)' files found in {} (Format 3 YAML and zstd caches are not supported)",
             cache_dir.display()
         );
     }
@@ -729,7 +729,7 @@ fn resolve_cache_ref(index_url: &str, cache_ref: &str) -> Result<CacheLocation> 
     }
 }
 
-/// Parse `index-v4.yaml` (or v2/v3 index) and resolve Format 3 JSON+Zstd target URLs per §1.2.
+/// Parse `index-v4.yaml` (or v2/v3 index) and resolve Format 3 JSON+gzip target URLs per §1.2.
 pub fn parse_index_targets(
     raw_bytes: &[u8],
     index_url: &str,
@@ -828,9 +828,9 @@ pub fn parse_index_targets(
             .filter(|s| !s.is_empty())
         {
             let clean = ext.split('?').next().unwrap_or(ext).to_ascii_lowercase();
-            if !(clean.ends_with(".json") || clean.ends_with(".json.zst")) {
+            if !(clean.ends_with(".json") || clean.ends_with(".json.gz")) {
                 bail!(
-                    "distribution '{name}' in {index_url} has unsupported extended_distribution_cache '{ext}' (must end in .json or .json.zst)"
+                    "distribution '{name}' in {index_url} has unsupported extended_distribution_cache '{ext}' (must end in .json or .json.gz)"
                 );
             }
             ext.to_string()
@@ -945,80 +945,110 @@ pub fn build_distro_catalog(
         .ok_or_else(|| anyhow!("validated Format 3 cache missing 'config' object"))?;
     let config_summary = extract_config_summary(config_obj);
 
-    let (release_platforms, repositories) = extract_distribution_file(
-        root.get("distribution_file")
-            .ok_or_else(|| anyhow!("validated Format 3 cache missing 'distribution_file'"))?,
-    );
-
-    let release_resources = root
-        .get("release_resources")
+    let release_platforms = extract_release_platforms(root.get("release_platforms"));
+    let repositories = root
+        .get("repositories")
         .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
-    let source_repo_resources = root
-        .get("source_repo_resources")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
-    let failed_source_repos = root
-        .get("failed_source_repos")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
-    let mut failed_map: BTreeMap<String, FailedRepoInfo> = BTreeMap::new();
-    for (repo_name, fval) in &failed_source_repos {
-        if let Some(fobj) = fval.as_object() {
-            failed_map.insert(
-                repo_name.clone(),
-                FailedRepoInfo {
-                    url: json_str(fobj, "url").unwrap_or_default(),
-                    version: json_str(fobj, "version"),
-                    failed_at: json_str(fobj, "failed_at").unwrap_or_default(),
-                    permanent: fobj.get("permanent").and_then(Value::as_bool),
-                    error: json_str(fobj, "error"),
-                },
-            );
-        }
-    }
+        .ok_or_else(|| anyhow!("validated Format 3 cache missing 'repositories' object"))?;
 
     let cond_ctx = ConditionContext::new(&distro_name, &distribution_type, python_version);
 
-    let mut max_last_update_time: Option<String> = None;
-    for r_val in source_repo_resources.values() {
-        if let Some(lut) = r_val
-            .as_object()
-            .and_then(|o| json_str(o, "_last_update_time"))
-            && max_last_update_time
-                .as_ref()
-                .is_none_or(|cur| lut.as_str() > cur.as_str())
-        {
-            max_last_update_time = Some(lut);
+    let last_updated = json_nonempty_str(root, "generated_at").unwrap_or_else(|| {
+        let mut max_last_update_time: Option<String> = None;
+        for repo_val in repositories.values() {
+            if let Some(lut) = repo_val
+                .as_object()
+                .and_then(|re| re.get("metadata"))
+                .and_then(Value::as_object)
+                .and_then(|meta| json_str(meta, "last_update_time"))
+                && max_last_update_time
+                    .as_ref()
+                    .is_none_or(|cur| lut.as_str() > cur.as_str())
+            {
+                max_last_update_time = Some(lut);
+            }
         }
-    }
-    let last_updated = max_last_update_time.unwrap_or_else(|| loaded_at.to_string());
-
-    let mut raw_pkg_builders: BTreeMap<String, RawPackageDraft> = BTreeMap::new();
-    let mut repo_map: BTreeMap<String, RepoRecord> = BTreeMap::new();
+        max_last_update_time.unwrap_or_else(|| loaded_at.to_string())
+    });
 
     let mut repo_names: Vec<String> = repositories.keys().cloned().collect();
     repo_names.sort();
 
+    // Pre-scan colocated repositories to handle cross-repo moved/split packages deterministically:
+    // if repo_a holds `packages[pkg].release` and repo_b holds `packages[pkg].source`,
+    // repo_b stays the canonical source owner while still merging release fallback data.
+    let mut source_pkg_owners: BTreeMap<String, String> = BTreeMap::new();
+    let mut cross_repo_release: BTreeMap<String, (&Map<String, Value>, Option<String>)> =
+        BTreeMap::new();
+    for r_name in &repo_names {
+        let Some(r_entry) = repositories.get(r_name).and_then(Value::as_object) else {
+            continue;
+        };
+        let r_meta_pre = r_entry.get("metadata").and_then(Value::as_object);
+        if is_repo_ignored(r_meta_pre) {
+            continue;
+        }
+        let r_rel_ver_pre = r_entry
+            .get("distribution")
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("release"))
+            .and_then(Value::as_object)
+            .and_then(|r| json_str(r, "version"));
+        if let Some(pkgs_pre) = r_entry.get("packages").and_then(Value::as_object) {
+            let mut pkeys: Vec<&String> = pkgs_pre.keys().collect();
+            pkeys.sort();
+            for p_name in pkeys {
+                let Some(p_entry) = pkgs_pre.get(p_name).and_then(Value::as_object) else {
+                    continue;
+                };
+                if p_entry.get("source").and_then(Value::as_object).is_some() {
+                    source_pkg_owners
+                        .entry(p_name.clone())
+                        .or_insert_with(|| r_name.clone());
+                }
+                if let Some(rel_obj) = p_entry.get("release").and_then(Value::as_object) {
+                    cross_repo_release
+                        .entry(p_name.clone())
+                        .or_insert((rel_obj, r_rel_ver_pre.clone()));
+                }
+            }
+        }
+    }
+
+    let mut raw_pkg_builders: BTreeMap<String, RawPackageDraft> = BTreeMap::new();
+    let mut repo_map: BTreeMap<String, RepoRecord> = BTreeMap::new();
+    let mut failed_repo_count: usize = 0;
+
     for repo_name in repo_names {
-        let Some(r_spec) = repositories.get(&repo_name).and_then(Value::as_object) else {
+        let Some(repo_entry) = repositories.get(&repo_name).and_then(Value::as_object) else {
             continue;
         };
 
-        let src_spec = r_spec.get("source").and_then(Value::as_object);
-        let doc_spec = r_spec.get("doc").and_then(Value::as_object);
-        let rel_spec = r_spec.get("release").and_then(Value::as_object);
+        let r_spec = repo_entry.get("distribution").and_then(Value::as_object);
+        let r_meta = repo_entry.get("metadata").and_then(Value::as_object);
+        let pkgs_entry = repo_entry.get("packages").and_then(Value::as_object);
+        let failed_info = repo_entry
+            .get("source_failure")
+            .and_then(Value::as_object)
+            .map(|fobj| FailedRepoInfo {
+                url: json_str(fobj, "url").unwrap_or_default(),
+                version: json_str(fobj, "version"),
+                failed_at: json_str(fobj, "failed_at").unwrap_or_default(),
+                permanent: fobj.get("permanent").and_then(Value::as_bool),
+                error: json_str(fobj, "error"),
+            });
+        if failed_info.is_some() {
+            failed_repo_count += 1;
+        }
+
+        let src_spec = r_spec.and_then(|s| s.get("source").and_then(Value::as_object));
+        let doc_spec = r_spec.and_then(|s| s.get("doc").and_then(Value::as_object));
+        let rel_spec = r_spec.and_then(|s| s.get("release").and_then(Value::as_object));
 
         let released = rel_spec.is_some();
         let release_version = rel_spec.and_then(|r| json_str(r, "version"));
 
-        // Priority: source -> doc (when fallback_src_to_doc or doc present) -> release (§3.2)
+        // Priority: source -> doc (when fallback_src_to_doc or no release) -> release -> doc (§3.2)
         let (active_spec, is_src_or_doc) = if let Some(s) = src_spec {
             (Some(s), true)
         } else if let Some(d) =
@@ -1033,39 +1063,42 @@ pub fn build_distro_catalog(
             (None, false)
         };
 
-        let uri = active_spec
-            .and_then(|s| json_str(s, "url"))
-            .unwrap_or_default();
-        let vcs_type = active_spec
-            .and_then(|s| json_str(s, "type"))
-            .unwrap_or_else(|| "git".to_string());
-        let repo_status = json_str(r_spec, "status");
-        let repo_status_desc = json_str(r_spec, "status_description");
-        let status_per_package = r_spec.get("status_per_package").and_then(Value::as_object);
+        let (uri, vcs_type) = if let Some(spec) = active_spec {
+            (
+                json_str(spec, "url").unwrap_or_default(),
+                json_str(spec, "type").unwrap_or_else(|| "git".to_string()),
+            )
+        } else if let Some(finfo) = &failed_info {
+            (finfo.url.clone(), "git".to_string())
+        } else {
+            (String::new(), "git".to_string())
+        };
 
-        let r_cache = source_repo_resources
-            .get(&repo_name)
-            .and_then(Value::as_object);
+        let repo_status = r_spec.and_then(|s| json_str(s, "status"));
+        let repo_status_desc = r_spec.and_then(|s| json_str(s, "status_description"));
+        let status_per_package =
+            r_spec.and_then(|s| s.get("status_per_package").and_then(Value::as_object));
 
-        let ignored = r_cache.is_some_and(|rc| {
-            is_truthy(rc.get("_ignored")) || is_truthy(rc.get("_rosindex_ignore"))
-        });
+        let ignored = is_repo_ignored(r_meta);
 
-        let git_ref = r_cache.and_then(|rc| json_str(rc, "_ref"));
-        let stars = r_cache
-            .and_then(|rc| rc.get("_stars"))
+        let git_ref = r_meta.and_then(|rm| json_str(rm, "ref"));
+        let stars = r_meta
+            .and_then(|rm| rm.get("stars"))
             .and_then(Value::as_u64);
-        let tags = r_cache
-            .and_then(|rc| json_string_vec(rc, "_tags"))
+        let tags = r_meta
+            .and_then(|rm| json_string_vec(rm, "tags"))
             .unwrap_or_default();
-        let repo_desc = r_cache.and_then(|rc| json_str(rc, "_description"));
-        let last_commit_time = r_cache.and_then(|rc| json_str(rc, "_last_commit_time"));
-        let last_update_time = r_cache.and_then(|rc| json_str(rc, "_last_update_time"));
-        let repo_readme = r_cache.and_then(|rc| json_nonempty_str(rc, "_readme"));
-        let repo_contributing = r_cache.and_then(|rc| json_nonempty_str(rc, "_contributing"));
-        let repo_readme_trunc = extract_truncation(r_cache, "_readme");
+        let repo_desc = r_meta.and_then(|rm| json_str(rm, "description"));
+        let last_commit_time = r_meta.and_then(|rm| json_str(rm, "last_commit_time"));
+        let last_update_time = r_meta.and_then(|rm| json_str(rm, "last_update_time"));
+        let repo_readme = r_meta.and_then(|rm| json_nonempty_str(rm, "readme"));
+        let repo_readme_filename = r_meta.and_then(|rm| json_nonempty_str(rm, "readme_filename"));
+        let repo_contributing = r_meta.and_then(|rm| json_nonempty_str(rm, "contributing"));
+        let repo_contributing_filename =
+            r_meta.and_then(|rm| json_nonempty_str(rm, "contributing_filename"));
+        let repo_readme_trunc = extract_truncation(r_meta, "readme");
         let repo_contributing_trunc = if repo_contributing.is_some() {
-            extract_truncation(r_cache, "_contributing")
+            extract_truncation(r_meta, "contributing")
         } else {
             None
         };
@@ -1091,6 +1124,8 @@ pub fn build_distro_catalog(
                     .clone()
                     .unwrap_or_else(|| "HEAD".to_string()),
             }
+        } else if let Some(finfo) = &failed_info {
+            finfo.version.clone().unwrap_or_else(|| "HEAD".to_string())
         } else {
             git_ref.clone().unwrap_or_else(|| "HEAD".to_string())
         };
@@ -1107,24 +1142,50 @@ pub fn build_distro_catalog(
         );
 
         let mut pkg_names_here: Vec<String> = Vec::new();
+        let rel_pkgs_spec = rel_spec
+            .and_then(|r| json_string_vec(r, "packages"))
+            .unwrap_or_default();
+        let rel_pkgs_for_count = rel_spec
+            .map(|r| release_package_list(r, &repo_name))
+            .unwrap_or_default();
+        let tag_tpl = rel_spec
+            .and_then(|r| r.get("tags"))
+            .and_then(Value::as_object)
+            .and_then(|t| json_str(t, "release"));
 
-        if !ignored {
-            // Canonical package keys under source_repo_resources[repo_name] (§3.2)
-            let mut src_pkg_entries: Vec<(&str, &Map<String, Value>)> = Vec::new();
-            if let Some(rc) = r_cache {
-                for (k, v) in rc {
-                    if !k.starts_with('_')
-                        && let Some(pobj) = v.as_object()
+        if !ignored && let Some(pkgs_map) = pkgs_entry {
+            let mut pkg_keys: Vec<&String> = pkgs_map.keys().collect();
+            pkg_keys.sort();
+
+            for pkg_key in pkg_keys {
+                let Some(p_entry) = pkgs_map.get(pkg_key).and_then(Value::as_object) else {
+                    continue;
+                };
+                let p_data = p_entry.get("source").and_then(Value::as_object);
+                let local_rel = p_entry.get("release").and_then(Value::as_object);
+
+                if let Some(p_data) = p_data {
+                    let (r_p, pkg_released, pkg_release_version) = if let Some(lr) = local_rel {
+                        let rv = release_version.clone().or_else(|| json_str(lr, "version"));
+                        (Some(lr), true, rv)
+                    } else if let Some((other_rel, other_rel_ver)) = cross_repo_release.get(pkg_key)
                     {
-                        src_pkg_entries.push((k.as_str(), pobj));
-                    }
-                }
-                src_pkg_entries.sort_by_key(|(k, _)| *k);
-            }
+                        let rv = other_rel_ver
+                            .clone()
+                            .or_else(|| json_str(other_rel, "version"));
+                        (Some(*other_rel), true, rv)
+                    } else {
+                        let is_rel = rel_spec.is_some()
+                            && (rel_pkgs_spec.is_empty()
+                                || rel_pkgs_spec.iter().any(|p| p == pkg_key));
+                        let rv = if is_rel {
+                            release_version.clone()
+                        } else {
+                            None
+                        };
+                        (None, is_rel, rv)
+                    };
 
-            if !src_pkg_entries.is_empty() {
-                for (pkg_key, p_data) in src_pkg_entries {
-                    let r_p = release_resources.get(pkg_key).and_then(Value::as_object);
                     let mut pkg_xml = match json_nonempty_str(p_data, "package.xml")
                         .or_else(|| r_p.and_then(|r| json_nonempty_str(r, "package.xml")))
                     {
@@ -1133,7 +1194,7 @@ pub fn build_distro_catalog(
                     };
 
                     if pkg_xml.contains(":{version}") {
-                        let repl = release_version
+                        let repl = pkg_release_version
                             .as_deref()
                             .map(|rv| rv.split('-').next().unwrap_or("0.0.0"))
                             .unwrap_or("0.0.0");
@@ -1146,25 +1207,22 @@ pub fn build_distro_catalog(
                         )
                     })?;
                     let pkg_name = parsed.name.clone();
-                    let r_p = release_resources
-                        .get(&pkg_name)
-                        .and_then(Value::as_object)
-                        .or(r_p);
-
                     let package_path = json_str(p_data, "package_path").unwrap_or_default();
 
-                    let (readme, readme_source, readme_trunc) = if let Some(s) =
+                    let (readme, readme_source, readme_filename, readme_trunc) = if let Some(s) =
                         json_nonempty_str(p_data, "README.md")
                     {
                         (
                             Some(s),
                             Some("package".to_string()),
+                            None,
                             extract_truncation(Some(p_data), "README.md"),
                         )
                     } else if let Some(s) = r_p.and_then(|r| json_nonempty_str(r, "README.md")) {
                         (
                             Some(s),
                             Some("release".to_string()),
+                            None,
                             extract_truncation(r_p, "README.md"),
                         )
                     } else if (package_path.is_empty() || package_path == ".")
@@ -1173,10 +1231,11 @@ pub fn build_distro_catalog(
                         (
                             repo_readme.clone(),
                             Some("repo_root".to_string()),
+                            repo_readme_filename.clone(),
                             repo_readme_trunc,
                         )
                     } else {
-                        (None, None, None)
+                        (None, None, None, None)
                     };
 
                     let (changelog, changelog_source, changelog_trunc) = if let Some(s) =
@@ -1223,11 +1282,13 @@ pub fn build_distro_catalog(
                             package_path,
                             readme,
                             readme_source,
+                            readme_filename,
                             readme_trunc,
                             changelog,
                             changelog_source,
                             changelog_trunc,
                             contributing: repo_contributing.clone(),
+                            contributing_filename: repo_contributing_filename.clone(),
                             contributing_trunc: repo_contributing_trunc,
                             launch_files,
                             msg_files,
@@ -1243,8 +1304,8 @@ pub fn build_distro_catalog(
                             browse_ref: version.clone(),
                             raw_ref: raw_ref_repo.to_string(),
                             git_ref: git_ref.clone(),
-                            released,
-                            release_version: release_version.clone(),
+                            released: pkg_released,
+                            release_version: pkg_release_version,
                             repo_status: repo_status.clone(),
                             stars,
                             tags: tags.clone(),
@@ -1253,27 +1314,18 @@ pub fn build_distro_catalog(
                             status_override,
                         },
                     );
-                }
-            } else if let Some(rel) = rel_spec {
-                // Release-only fallback (§3.2)
-                let mut rel_pkgs = release_package_list(rel, &repo_name);
-                let single_pkg = rel_pkgs.len() == 1;
-                rel_pkgs.sort();
-                let tag_tpl = rel
-                    .get("tags")
-                    .and_then(Value::as_object)
-                    .and_then(|t| json_str(t, "release"));
-
-                for p_name in rel_pkgs {
-                    let Some(r_p) = release_resources.get(&p_name).and_then(Value::as_object)
-                    else {
+                } else if let Some(r_p) = local_rel {
+                    // Skip release-only entry if another repo owns `source` for this moved package
+                    if source_pkg_owners.contains_key(pkg_key) {
                         continue;
-                    };
+                    }
                     let Some(mut pkg_xml) = json_nonempty_str(r_p, "package.xml") else {
                         continue;
                     };
+                    let pkg_release_version =
+                        release_version.clone().or_else(|| json_str(r_p, "version"));
                     if pkg_xml.contains(":{version}") {
-                        let repl = release_version
+                        let repl = pkg_release_version
                             .as_deref()
                             .map(|rv| rv.split('-').next().unwrap_or("0.0.0"))
                             .unwrap_or("0.0.0");
@@ -1282,17 +1334,23 @@ pub fn build_distro_catalog(
 
                     let parsed = parse_package_xml(&pkg_xml, &cond_ctx).with_context(|| {
                         format!(
-                            "failed to parse release package.xml for '{p_name}' in distro '{distro_name}'"
+                            "failed to parse release package.xml for '{pkg_key}' in distro '{distro_name}'"
                         )
                     })?;
                     let canonical_name = parsed.name.clone();
-                    let package_path = if single_pkg {
+                    let package_path = if rel_pkgs_for_count.len() <= 1 {
                         String::new()
                     } else {
-                        p_name.clone()
+                        pkg_key.clone()
                     };
-                    let b_ref = match (tag_tpl.as_deref(), release_version.as_deref()) {
-                        (Some(tpl), Some(rv)) => expand_release_tag(tpl, &p_name, rv),
+                    let rel_uri = rel_spec
+                        .and_then(|r| json_str(r, "url"))
+                        .unwrap_or_else(|| uri.clone());
+                    let rel_vcs = rel_spec
+                        .and_then(|r| json_str(r, "type"))
+                        .unwrap_or_else(|| vcs_type.clone());
+                    let b_ref = match (tag_tpl.as_deref(), pkg_release_version.as_deref()) {
+                        (Some(tpl), Some(rv)) => expand_release_tag(tpl, pkg_key, rv),
                         _ => version.clone(),
                     };
 
@@ -1322,11 +1380,13 @@ pub fn build_distro_catalog(
                             package_path,
                             readme,
                             readme_source,
+                            readme_filename: None,
                             readme_trunc,
                             changelog,
                             changelog_source,
                             changelog_trunc,
                             contributing: None,
+                            contributing_filename: None,
                             contributing_trunc: None,
                             launch_files: json_string_vec(r_p, "launch_files").unwrap_or_default(),
                             msg_files: json_string_vec(r_p, "msg_files").unwrap_or_default(),
@@ -1337,18 +1397,18 @@ pub fn build_distro_catalog(
                             action_definitions: BTreeMap::new(),
                             launch_summaries: BTreeMap::new(),
                             plugin_classes: Vec::new(),
-                            uri: uri.clone(),
-                            vcs_type: vcs_type.clone(),
+                            uri: rel_uri,
+                            vcs_type: rel_vcs,
                             browse_ref: b_ref.clone(),
                             raw_ref: b_ref,
                             git_ref: None,
                             released: true,
-                            release_version: release_version.clone(),
+                            release_version: pkg_release_version,
                             repo_status: repo_status.clone(),
-                            stars: None,
-                            tags: Vec::new(),
-                            repo_desc: None,
-                            last_commit_time: None,
+                            stars,
+                            tags: tags.clone(),
+                            repo_desc: repo_desc.clone(),
+                            last_commit_time: last_commit_time.clone(),
                             status_override,
                         },
                     );
@@ -1380,57 +1440,13 @@ pub fn build_distro_catalog(
                 has_readme: repo_readme.is_some(),
                 has_contributing: repo_contributing.is_some(),
                 readme_text: repo_readme,
-                failed_info: failed_map.get(&repo_name).cloned(),
+                failed_info,
                 links: RepoLinks {
                     browse_uri: repo_urls.repo_browse_uri,
                     raw_uri: repo_urls.repo_raw_uri,
                 },
             },
         );
-    }
-
-    // Also include any repos present ONLY in `failed_source_repos` (§4.8)
-    for (repo_name, finfo) in &failed_map {
-        if !repo_map.contains_key(repo_name) {
-            let ver = finfo.version.clone().unwrap_or_else(|| "HEAD".to_string());
-            let urls = synthesize_urls(
-                &finfo.url,
-                &ver,
-                &ver,
-                "",
-                &distro_name,
-                "",
-                &distribution_type,
-            );
-            repo_map.insert(
-                repo_name.clone(),
-                RepoRecord {
-                    distro: distro_name.clone(),
-                    name: repo_name.clone(),
-                    uri: finfo.url.clone(),
-                    vcs_type: "git".to_string(),
-                    version: ver,
-                    git_ref: None,
-                    released: false,
-                    status: None,
-                    status_description: None,
-                    stars: None,
-                    tags: Vec::new(),
-                    description: None,
-                    last_commit_time: None,
-                    last_update_time: None,
-                    packages: Vec::new(),
-                    has_readme: false,
-                    has_contributing: false,
-                    readme_text: None,
-                    failed_info: Some(finfo.clone()),
-                    links: RepoLinks {
-                        browse_uri: urls.repo_browse_uri,
-                        raw_uri: urls.repo_raw_uri,
-                    },
-                },
-            );
-        }
     }
 
     // Build PackageRecords, partitioning dependencies into `ros` vs `system` (§3.3)
@@ -1600,15 +1616,22 @@ pub fn build_distro_catalog(
             });
         }
 
-        // Doc URL synthesis per §3.8
+        // Doc URL synthesis per §3.8 (prefer explicit metadata readme_filename / contributing_filename)
         let (readme_browse_uri, readme_raw_uri) =
             match (&draft.readme, draft.readme_source.as_deref()) {
                 (Some(content), Some("repo_root")) => {
-                    let fname = if looks_like_rst(content) {
-                        "README.rst"
-                    } else {
-                        "README.md"
-                    };
+                    let fname = draft
+                        .readme_filename
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            if looks_like_rst(content) {
+                                "README.rst"
+                            } else {
+                                "README.md"
+                            }
+                        });
                     let (b, r) = file_urls(
                         &urls.repo_browse_uri,
                         urls.repo_raw_uri.as_deref(),
@@ -1643,11 +1666,18 @@ pub fn build_distro_catalog(
 
         let (contributing_browse_uri, contributing_raw_uri) =
             if let Some(content) = &draft.contributing {
-                let fname = if looks_like_rst(content) {
-                    "CONTRIBUTING.rst"
-                } else {
-                    "CONTRIBUTING.md"
-                };
+                let fname = draft
+                    .contributing_filename
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| {
+                        if looks_like_rst(content) {
+                            "CONTRIBUTING.rst"
+                        } else {
+                            "CONTRIBUTING.md"
+                        }
+                    });
                 let (b, r) = file_urls(
                     &urls.repo_browse_uri,
                     urls.repo_raw_uri.as_deref(),
@@ -1858,7 +1888,7 @@ pub fn build_distro_catalog(
         release_platforms,
         config_summary,
         last_updated,
-        failed_repo_count: failed_map.len(),
+        failed_repo_count,
         has_rosdep,
         interface_definition_count,
         launch_summary_count,
@@ -1888,11 +1918,13 @@ struct RawPackageDraft {
     package_path: String,
     readme: Option<String>,
     readme_source: Option<String>,
+    readme_filename: Option<String>,
     readme_trunc: Option<(u64, u64)>,
     changelog: Option<String>,
     changelog_source: Option<String>,
     changelog_trunc: Option<(u64, u64)>,
     contributing: Option<String>,
+    contributing_filename: Option<String>,
     contributing_trunc: Option<(u64, u64)>,
     launch_files: Vec<String>,
     msg_files: Vec<String>,
@@ -1918,16 +1950,21 @@ struct RawPackageDraft {
     status_override: Option<PackageStatusOverride>,
 }
 
-/// Extract structured `(kept_lines, total_lines)` from `_truncation[key]` per contract §3.2.
+/// Extract structured `(kept_lines, total_lines)` from `truncation[key]` per contract §3.2.
 fn extract_truncation(obj: Option<&Map<String, Value>>, key: &str) -> Option<(u64, u64)> {
-    let t_entry = obj?
-        .get("_truncation")?
-        .as_object()?
-        .get(key)?
-        .as_object()?;
+    let t_entry = obj?.get("truncation")?.as_object()?.get(key)?.as_object()?;
     let kept = t_entry.get("kept_lines")?.as_u64()?;
     let total = t_entry.get("total_lines")?.as_u64()?;
     Some((kept, total))
+}
+
+fn is_repo_ignored(meta: Option<&Map<String, Value>>) -> bool {
+    meta.is_some_and(|rm| {
+        is_truthy(rm.get("ignored"))
+            || is_truthy(rm.get("rosindex_ignore"))
+            || is_truthy(rm.get("_ignored"))
+            || is_truthy(rm.get("_rosindex_ignore"))
+    })
 }
 
 fn extract_string_map(obj: &Map<String, Value>, field: &str) -> BTreeMap<String, String> {
@@ -2113,46 +2150,24 @@ fn extract_config_summary(config_obj: &Map<String, Value>) -> ConfigSummary {
     }
 }
 
-fn extract_distribution_file(
-    dist_file: &Value,
-) -> (BTreeMap<String, Vec<String>>, BTreeMap<String, Value>) {
+fn extract_release_platforms(raw_plats: Option<&Value>) -> BTreeMap<String, Vec<String>> {
     let mut release_platforms: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut repositories: BTreeMap<String, Value> = BTreeMap::new();
-
-    let items: Vec<&Value> = match dist_file {
-        Value::Object(_) => vec![dist_file],
-        Value::Array(arr) => arr.iter().collect(),
-        _ => Vec::new(),
-    };
-
-    for item in items {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        if let Some(rp) = obj.get("release_platforms").and_then(Value::as_object) {
-            for (os, versions) in rp {
-                let set = release_platforms.entry(os.clone()).or_default();
-                if let Some(arr) = versions.as_array() {
-                    for v in arr {
-                        if let Some(s) = v.as_str() {
-                            set.insert(s.to_string());
-                        }
+    if let Some(rp) = raw_plats.and_then(Value::as_object) {
+        for (os, versions) in rp {
+            let set = release_platforms.entry(os.clone()).or_default();
+            if let Some(arr) = versions.as_array() {
+                for v in arr {
+                    if let Some(s) = v.as_str() {
+                        set.insert(s.to_string());
                     }
                 }
             }
         }
-        if let Some(repos) = obj.get("repositories").and_then(Value::as_object) {
-            for (name, spec) in repos {
-                repositories.insert(name.clone(), spec.clone());
-            }
-        }
     }
-
-    let platforms = release_platforms
+    release_platforms
         .into_iter()
         .map(|(k, set)| (k, set.into_iter().collect()))
-        .collect();
-    (platforms, repositories)
+        .collect()
 }
 
 fn release_package_list(rel_spec: &Map<String, Value>, repo_name: &str) -> Vec<String> {
