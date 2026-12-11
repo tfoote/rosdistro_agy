@@ -57,7 +57,7 @@ def test_all_invalid_fixtures_fail_with_descriptive_error(fixtures_dir: Path) ->
     validator = SchemaValidator()
     invalid_dir = fixtures_dir / "invalid"
     files = sorted(p for p in invalid_dir.iterdir() if p.is_file())
-    assert len(files) >= 9
+    assert len(files) >= 13
     for inv in files:
         with pytest.raises(CacheValidationError) as exc_info:
             load_and_validate_cache_file(inv, validator)
@@ -119,31 +119,58 @@ def test_cli_validate_only_positional_and_dir(fixtures_dir: Path, tmp_path: Path
     assert captured3.err.strip()
 
 
-def test_optimize_disjoint_nullable_oneof() -> None:
-    from rosdistro_mcp.validation import _optimize_disjoint_nullable_oneof
+def test_bundled_schema_uses_native_anyof_and_validates_release_failures(fixtures_dir: Path) -> None:
+    import copy
 
     validator = SchemaValidator()
-    # Original bundled schema stays untouched
-    assert "oneOf" in validator.schema["$defs"]["repository_entry"]["properties"]["metadata"]
-    optimized = _optimize_disjoint_nullable_oneof(validator.schema)
-    meta_prop = optimized["$defs"]["repository_entry"]["properties"]["metadata"]
-    assert "oneOf" not in meta_prop
-    assert meta_prop["anyOf"] == [{"$ref": "#/$defs/repository_metadata"}, {"type": "null"}]
+    defs = validator.schema["$defs"]
 
-    # Null-first disjoint oneOf is normalized to non-null first
-    sample = {
-        "$defs": {
-            "obj": {"type": "object"},
-            "untyped": {"required": ["x"]},
-        },
-        "properties": {
-            "nullable_obj": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/obj"}]},
-            "ambiguous_untyped": {"oneOf": [{"$ref": "#/$defs/untyped"}, {"type": "null"}]},
-            "overlapping": {"oneOf": [{"type": "object"}, {"required": ["a"]}]},
-        },
+    # Upstream rosdistro#222 replaced all 8 nullable object properties from oneOf to anyOf
+    expected_anyof = [
+        ("repository_entry", "distribution", "#/$defs/distribution_repository"),
+        ("repository_entry", "metadata", "#/$defs/repository_metadata"),
+        ("repository_entry", "source_failure", "#/$defs/failed_repo_entry"),
+        ("package_entry", "release", "#/$defs/release_package_resources"),
+        ("package_entry", "source", "#/$defs/source_package_resources"),
+        ("distribution_repository", "doc", "#/$defs/doc_repository_spec"),
+        ("distribution_repository", "release", "#/$defs/release_repository_spec"),
+        ("distribution_repository", "source", "#/$defs/source_repository_spec"),
+    ]
+    for def_name, prop_name, ref_target in expected_anyof:
+        prop_schema = defs[def_name]["properties"][prop_name]
+        assert "oneOf" not in prop_schema
+        assert prop_schema["anyOf"] == [{"$ref": ref_target}, {"type": "null"}]
+
+    def _contains_key(node: object, needle: str) -> bool:
+        if isinstance(node, dict):
+            return needle in node or any(_contains_key(v, needle) for v in node.values())
+        if isinstance(node, list):
+            return any(_contains_key(v, needle) for v in node)
+        return False
+
+    assert not _contains_key(validator.schema, "oneOf")
+
+    # Verify nullable anyOf errors still unwrap to the specific leaf JSONPath
+    with pytest.raises(CacheValidationError) as exc_ref:
+        load_and_validate_cache_file(fixtures_dir / "invalid" / "missing_repo_ref.json", validator)
+    assert exc_ref.value.json_path == "$.repositories.rclcpp.metadata"
+    assert "'ref' is a required property" in str(exc_ref.value)
+
+    # Verify release_failures schema rules (rosdistro#223): minimal required fields pass, invalid shapes fail
+    valid = load_and_validate_cache_file(fixtures_dir / "rolling-extended-cache.json", validator)
+    minimal_rf = copy.deepcopy(valid)
+    minimal_rf["repositories"]["rel_fail_only"] = {
+        "release_failures": {
+            "minimal_pkg": {
+                "url": "https://github.com/example/rel-release.git",
+                "failed_at": "2026-12-11T00:00:00Z",
+            }
+        }
     }
-    res = _optimize_disjoint_nullable_oneof(sample)
-    assert res["properties"]["nullable_obj"] == {"anyOf": [{"$ref": "#/$defs/obj"}, {"type": "null"}]}
-    # Untyped or overlapping oneOf clauses must NOT be rewritten
-    assert "oneOf" in res["properties"]["ambiguous_untyped"]
-    assert "oneOf" in res["properties"]["overlapping"]
+    validator.validate(minimal_rf, "minimal_release_failure")
+
+    bad_extra = copy.deepcopy(minimal_rf)
+    bad_extra["repositories"]["rel_fail_only"]["release_failures"]["minimal_pkg"]["extra_field"] = 1
+    with pytest.raises(CacheValidationError) as exc_extra:
+        validator.validate(bad_extra, "bad_release_failure_extra")
+    assert exc_extra.value.json_path is not None and "release_failures" in exc_extra.value.json_path
