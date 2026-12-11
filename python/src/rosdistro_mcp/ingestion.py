@@ -442,7 +442,6 @@ def ingest_distro_cache(
     cache_data: dict[str, Any],
     *,
     meta: DistroMetadata | None = None,
-    loaded_at: str,
 ) -> DistroData:
     """Ingest a schema-validated Format 3 extended cache dict into structured DistroData."""
     effective_name = distro_name or str(cache_data.get("name", ""))
@@ -470,17 +469,9 @@ def ingest_distro_cache(
     rosdep_res = cache_data.get("rosdep_resources")
 
     raw_generated_at = cache_data.get("generated_at")
-    if isinstance(raw_generated_at, str) and raw_generated_at.strip():
-        last_updated = raw_generated_at.strip()
-    else:
-        update_times = [
-            str(r_entry["metadata"]["last_update_time"])
-            for r_entry in repositories.values()
-            if isinstance(r_entry, dict)
-            and isinstance(r_entry.get("metadata"), dict)
-            and r_entry["metadata"].get("last_update_time")
-        ]
-        last_updated = max(update_times) if update_times else loaded_at
+    if not isinstance(raw_generated_at, str) or not raw_generated_at.strip():
+        raise ValueError("Validated Format 3 cache missing non-empty 'generated_at'")
+    last_updated = raw_generated_at.strip()
 
     cond_ctx = {
         "ROS_DISTRO": effective_name,
@@ -498,12 +489,7 @@ def ingest_distro_cache(
         if not isinstance(r_entry, dict):
             continue
         r_meta_pre = r_entry.get("metadata") if isinstance(r_entry.get("metadata"), dict) else {}
-        if bool(
-            r_meta_pre.get("ignored")
-            or r_meta_pre.get("rosindex_ignore")
-            or r_meta_pre.get("_ignored")
-            or r_meta_pre.get("_rosindex_ignore")
-        ):
+        if bool(r_meta_pre.get("ignored") or r_meta_pre.get("rosindex_ignore")):
             continue
         r_dist_pre = r_entry.get("distribution") if isinstance(r_entry.get("distribution"), dict) else {}
         r_rel_spec_pre = r_dist_pre.get("release") if isinstance(r_dist_pre.get("release"), dict) else None
@@ -607,12 +593,7 @@ def ingest_distro_cache(
         repo_readme_filename = r_meta.get("readme_filename") or None
 
         repo_to_pkg_names[repo_name] = []
-        is_ignored = bool(
-            r_meta.get("ignored")
-            or r_meta.get("rosindex_ignore")
-            or r_meta.get("_ignored")
-            or r_meta.get("_rosindex_ignore")
-        )
+        is_ignored = bool(r_meta.get("ignored") or r_meta.get("rosindex_ignore"))
 
         rel_pkgs_spec = [str(p) for p in (rel_spec.get("packages") or [])] if rel_spec else []
         rel_pkgs_for_count = rel_pkgs_spec or ([repo_name] if rel_spec else [])
@@ -711,10 +692,10 @@ def ingest_distro_cache(
                             "contributing": contrib_content,
                             "contributing_filename": contrib_filename,
                             "contributing_trunc": contrib_trunc,
-                            "launch_files": list(p_data.get("launch_files") or r_p.get("launch_files") or []),
-                            "msg_files": list(p_data.get("msg_files") or r_p.get("msg_files") or []),
-                            "srv_files": list(p_data.get("srv_files") or r_p.get("srv_files") or []),
-                            "action_files": list(p_data.get("action_files") or r_p.get("action_files") or []),
+                            "launch_files": list(p_data.get("launch_files") or []),
+                            "msg_files": list(p_data.get("msg_files") or []),
+                            "srv_files": list(p_data.get("srv_files") or []),
+                            "action_files": list(p_data.get("action_files") or []),
                             "msg_definitions": dict(p_data.get("msg_definitions") or {}),
                             "srv_definitions": dict(p_data.get("srv_definitions") or {}),
                             "action_definitions": dict(p_data.get("action_definitions") or {}),
@@ -787,10 +768,10 @@ def ingest_distro_cache(
                             "contributing": None,
                             "contributing_filename": None,
                             "contributing_trunc": None,
-                            "launch_files": list(local_rel.get("launch_files") or []),
-                            "msg_files": list(local_rel.get("msg_files") or []),
-                            "srv_files": list(local_rel.get("srv_files") or []),
-                            "action_files": list(local_rel.get("action_files") or []),
+                            "launch_files": [],
+                            "msg_files": [],
+                            "srv_files": [],
+                            "action_files": [],
                             "msg_definitions": {},
                             "srv_definitions": {},
                             "action_definitions": {},

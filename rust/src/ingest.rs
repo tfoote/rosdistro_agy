@@ -222,8 +222,7 @@ impl IngestionClient {
                                     self.fetch_bytes_unconditional(&target.location).await?;
                                 let json_val = parse_format3_cache_bytes(&bytes, &loc_label)?;
                                 validator.validate(&json_val, &label)?;
-                                let catalog =
-                                    build_distro_catalog(&json_val, &target.meta, &loaded_at)?;
+                                let catalog = build_distro_catalog(&json_val, &target.meta)?;
                                 next_distros.insert(distro.clone(), catalog);
                                 any_changed = true;
                             }
@@ -235,8 +234,7 @@ impl IngestionClient {
                         } => {
                             let json_val = parse_format3_cache_bytes(&bytes, &loc_label)?;
                             validator.validate(&json_val, &label)?;
-                            let catalog =
-                                build_distro_catalog(&json_val, &target.meta, &loaded_at)?;
+                            let catalog = build_distro_catalog(&json_val, &target.meta)?;
                             next_distros.insert(distro.clone(), catalog);
                             next_http_cond.insert(
                                 distro.clone(),
@@ -268,8 +266,7 @@ impl IngestionClient {
                                     std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
                                 let json_val = parse_format3_cache_bytes(&bytes, &loc_label)?;
                                 validator.validate(&json_val, &label)?;
-                                let catalog =
-                                    build_distro_catalog(&json_val, &target.meta, &loaded_at)?;
+                                let catalog = build_distro_catalog(&json_val, &target.meta)?;
                                 next_distros.insert(distro.clone(), catalog);
                                 next_local_state.insert(
                                     distro.clone(),
@@ -289,8 +286,7 @@ impl IngestionClient {
                         } => {
                             let json_val = parse_format3_cache_bytes(&bytes, &loc_label)?;
                             validator.validate(&json_val, &label)?;
-                            let catalog =
-                                build_distro_catalog(&json_val, &target.meta, &loaded_at)?;
+                            let catalog = build_distro_catalog(&json_val, &target.meta)?;
                             next_distros.insert(distro.clone(), catalog);
                             next_local_state.insert(
                                 distro.clone(),
@@ -920,11 +916,7 @@ fn resolve_distro_metadata(
 }
 
 /// Build a complete, immutable `DistroCatalog` from an already Draft 2020-12-validated Format 3 JSON object.
-pub fn build_distro_catalog(
-    cache_json: &Value,
-    meta: &DistroMeta,
-    loaded_at: &str,
-) -> Result<DistroCatalog> {
+pub fn build_distro_catalog(cache_json: &Value, meta: &DistroMeta) -> Result<DistroCatalog> {
     let root = cache_json
         .as_object()
         .ok_or_else(|| anyhow!("validated Format 3 cache root must be an object"))?;
@@ -953,23 +945,13 @@ pub fn build_distro_catalog(
 
     let cond_ctx = ConditionContext::new(&distro_name, &distribution_type, python_version);
 
-    let last_updated = json_nonempty_str(root, "generated_at").unwrap_or_else(|| {
-        let mut max_last_update_time: Option<String> = None;
-        for repo_val in repositories.values() {
-            if let Some(lut) = repo_val
-                .as_object()
-                .and_then(|re| re.get("metadata"))
-                .and_then(Value::as_object)
-                .and_then(|meta| json_str(meta, "last_update_time"))
-                && max_last_update_time
-                    .as_ref()
-                    .is_none_or(|cur| lut.as_str() > cur.as_str())
-            {
-                max_last_update_time = Some(lut);
-            }
-        }
-        max_last_update_time.unwrap_or_else(|| loaded_at.to_string())
-    });
+    let last_updated = root
+        .get("generated_at")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .ok_or_else(|| anyhow!("validated Format 3 cache missing non-empty 'generated_at'"))?;
 
     let mut repo_names: Vec<String> = repositories.keys().cloned().collect();
     repo_names.sort();
@@ -1257,10 +1239,10 @@ pub fn build_distro_catalog(
                         (None, None, None)
                     };
 
-                    let launch_files = pick_nonempty_vec(p_data, r_p, "launch_files");
-                    let msg_files = pick_nonempty_vec(p_data, r_p, "msg_files");
-                    let srv_files = pick_nonempty_vec(p_data, r_p, "srv_files");
-                    let action_files = pick_nonempty_vec(p_data, r_p, "action_files");
+                    let launch_files = json_string_vec(p_data, "launch_files").unwrap_or_default();
+                    let msg_files = json_string_vec(p_data, "msg_files").unwrap_or_default();
+                    let srv_files = json_string_vec(p_data, "srv_files").unwrap_or_default();
+                    let action_files = json_string_vec(p_data, "action_files").unwrap_or_default();
 
                     let msg_definitions = extract_string_map(p_data, "msg_definitions");
                     let srv_definitions = extract_string_map(p_data, "srv_definitions");
@@ -1388,10 +1370,10 @@ pub fn build_distro_catalog(
                             contributing: None,
                             contributing_filename: None,
                             contributing_trunc: None,
-                            launch_files: json_string_vec(r_p, "launch_files").unwrap_or_default(),
-                            msg_files: json_string_vec(r_p, "msg_files").unwrap_or_default(),
-                            srv_files: json_string_vec(r_p, "srv_files").unwrap_or_default(),
-                            action_files: json_string_vec(r_p, "action_files").unwrap_or_default(),
+                            launch_files: Vec::new(),
+                            msg_files: Vec::new(),
+                            srv_files: Vec::new(),
+                            action_files: Vec::new(),
                             msg_definitions: BTreeMap::new(),
                             srv_definitions: BTreeMap::new(),
                             action_definitions: BTreeMap::new(),
@@ -1959,12 +1941,7 @@ fn extract_truncation(obj: Option<&Map<String, Value>>, key: &str) -> Option<(u6
 }
 
 fn is_repo_ignored(meta: Option<&Map<String, Value>>) -> bool {
-    meta.is_some_and(|rm| {
-        is_truthy(rm.get("ignored"))
-            || is_truthy(rm.get("rosindex_ignore"))
-            || is_truthy(rm.get("_ignored"))
-            || is_truthy(rm.get("_rosindex_ignore"))
-    })
+    meta.is_some_and(|rm| is_truthy(rm.get("ignored")) || is_truthy(rm.get("rosindex_ignore")))
 }
 
 fn extract_string_map(obj: &Map<String, Value>, field: &str) -> BTreeMap<String, String> {
@@ -2216,25 +2193,6 @@ fn json_string_vec(obj: &Map<String, Value>, key: &str) -> Option<Vec<String>> {
             .filter_map(|v| v.as_str().map(ToString::to_string))
             .collect(),
     )
-}
-
-fn pick_nonempty_vec(
-    primary: &Map<String, Value>,
-    fallback: Option<&Map<String, Value>>,
-    key: &str,
-) -> Vec<String> {
-    if let Some(v) = json_string_vec(primary, key)
-        && !v.is_empty()
-    {
-        return v;
-    }
-    if let Some(fb) = fallback
-        && let Some(v) = json_string_vec(fb, key)
-        && !v.is_empty()
-    {
-        return v;
-    }
-    Vec::new()
 }
 
 fn is_truthy(val: Option<&Value>) -> bool {

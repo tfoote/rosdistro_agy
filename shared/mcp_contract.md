@@ -130,11 +130,11 @@ Top-level `release_platforms` provides the merged platform map directly (`{os_na
    - `ref`: `metadata.ref` if present, else `null`.
    - `status`: `distribution.status` (`"developed"`, `"maintained"`, `"unmaintained"`, `"end-of-life"`, or `null`).
    - `status_description`: `distribution.status_description` (or `null`).
-   - If `metadata` has `ignored` or `rosindex_ignore` (or legacy `_ignored` / `_rosindex_ignore`) truthy, skip indexing packages from this repository.
+   - If `metadata` has `ignored` or `rosindex_ignore` truthy, skip indexing packages from this repository.
 2. **Canonical colocated package extraction & merge**:
    - Per schema `$defs/repository_entry` and `$defs/package_entry`, keys under `repositories[repo_name].packages` are canonical ROS package names (`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`), each containing optional `"source"` (requiring `package_path`, `""` for repo root) and/or `"release"` resource maps.
    - **Cross-repo moved/split packages**: If a package has `"source"` in `repo_b` and `"release"` in `repo_a`, prefer the `"source"` repository (`repo_b`) as the canonical package owner, merging missing/null fallback fields (`package.xml`, `README.md`, `CHANGELOG.rst`) and `released` / `release_version` metadata from `repo_a.packages[pkg].release`, and do not let `repo_a`'s release-only entry overwrite `repo_b`'s source entry.
-   - Within a repository, for packages with a `"source"` object: prefer `source`, merging missing/null fields (`package.xml`, `README.md`, `CHANGELOG.rst`, interface path lists) from `release` (local or cross-repo).
+   - Within a repository, for packages with a `"source"` object: prefer `source`, merging missing/null fields (`package.xml`, `README.md`, `CHANGELOG.rst`) from `release` (local or cross-repo). Interface path lists (`launch_files`, `msg_files`, `srv_files`, `action_files`) are read strictly from `source`.
    - For packages with `"release"` only (and no `"source"` in any repository): use `release` resources, set `package_path` to `""` if `len(release_pkgs) == 1` else `pkg_name`, and expand `distribution.release.tags.release` for `browse_ref`/`raw_ref` (using `distribution.release.url` / `type` when available).
    - Replace literal `:{version}` in `package.xml` (if present) with `release_version.split("-")[0]` (or `"0.0.0"`).
    - **Repo-root README fallback**: If a package has `package_path` in `("", ".")` and no package-level `README.md`, fall back to `metadata.readme` (setting `readme_source = "repo_root"`). Otherwise `readme_source` is `"package"` (from `source`) or `"release"` (from `release`) or `null`.
@@ -297,7 +297,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   ]
 }
 ```
-(`distros` sorted by name; `last_updated` = top-level `generated_at` in the Format 3 cache, falling back to max `metadata.last_update_time` across `repositories` or `loaded_at` if absent/empty; `plugin_count` = total parsed `plugin_classes` across all packages in distro; `interface_definition_count` = total non-null definitions across `msg_definitions`, `srv_definitions`, `action_definitions`; `launch_summary_count` = total non-null entries in `launch_summaries`.)
+(`distros` sorted by name; `last_updated` = required top-level `generated_at` in the Format 3 cache; `plugin_count` = total parsed `plugin_classes` across all packages in distro; `interface_definition_count` = total non-null definitions across `msg_definitions`, `srv_definitions`, `action_definitions`; `launch_summary_count` = total non-null entries in `launch_summaries`.)
 
 ### 4.2 `search_packages`
 - **Arguments**:

@@ -439,7 +439,7 @@ class CacheSourceLoader:
                         is_gzip=target.is_gzip_hint,
                     )
                     distro_data = ingest_distro_cache(
-                        target.distro, cache_dict, meta=target.meta, loaded_at=loaded_at
+                        target.distro, cache_dict, meta=target.meta
                     )
                     staged_entries[target.distro] = CachedEntry(
                         sha256=digest,
@@ -489,7 +489,7 @@ class CacheSourceLoader:
                         is_gzip=target.is_gzip_hint,
                     )
                     distro_data = ingest_distro_cache(
-                        target.distro, cache_dict, meta=target.meta, loaded_at=loaded_at
+                        target.distro, cache_dict, meta=target.meta
                     )
                     staged_entries[target.distro] = CachedEntry(
                         sha256=digest,

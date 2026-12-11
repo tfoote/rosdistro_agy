@@ -265,6 +265,31 @@ def test_ingestion_edge_cases_and_plugin_xml(fixtures_dir: Path) -> None:
                     "version": "3.0.0-1",
                     "package.xml": moved_xml,
                     "CHANGELOG.rst": "3.0.0\n* Initial release\n",
+                    # Legacy release-side interface path lists are ignored under Format 3 Shape A
+                    "srv_files": ["srv/ShouldBeIgnoredFromRelease.srv"],
+                }
+            }
+        },
+    }
+    data["repositories"]["legacy_underscore_ignore_repo"] = {
+        "distribution": {
+            "source": {"type": "git", "url": "https://github.com/org/legacy_underscore_ignore.git", "version": "main"},
+            "status": "maintained",
+        },
+        "metadata": {
+            "ref": "d" * 40,
+            "_ignored": True,
+            "_rosindex_ignore": True,
+        },
+        "packages": {
+            "legacy_underscore_kept_pkg": {
+                "source": {
+                    "package_path": "",
+                    "package.xml": (
+                        '<?xml version="1.0"?><package format="2"><name>legacy_underscore_kept_pkg</name>'
+                        "<version>0.2.0</version><description>Underscore ignore flags are no longer honored</description>"
+                        '<maintainer email="dev@example.org">Dev</maintainer><license>MIT</license></package>'
+                    ),
                 }
             }
         },
@@ -275,11 +300,11 @@ def test_ingestion_edge_cases_and_plugin_xml(fixtures_dir: Path) -> None:
         "rolling",
         data,
         meta=DistroMetadata(name="rolling", distribution_type="ros2", distribution_status="rolling", python_version=3),
-        loaded_at="2026-12-01T00:00:00Z",
     )
 
     assert ingested.last_updated == "2026-12-10T15:30:00Z"
     assert "should_skip_pkg" not in ingested.packages
+    assert "legacy_underscore_kept_pkg" in ingested.packages
     assert "vph_pkg" in ingested.packages
     assert ingested.packages["vph_pkg"].version == "2.3.4"
     assert ingested.packages["vph_pkg"].readme_truncated is False
@@ -300,7 +325,17 @@ def test_ingestion_edge_cases_and_plugin_xml(fixtures_dir: Path) -> None:
     assert moved.release_version == "3.0.0-1"
     assert moved.changelog == "3.0.0\n* Initial release\n"
     assert len(moved.interfaces["msg_files"]) == 1
+    assert moved.interfaces["msg_files"][0].path == "msg/Moved.msg"
+    assert moved.interfaces["srv_files"] == []
     assert (moved.readme_raw_uri or "").endswith("/README.rst")
+
+    # Missing/empty generated_at fails fast without falling back to repo last_update_time
+    import pytest
+
+    empty_gen = copy.deepcopy(data)
+    empty_gen["generated_at"] = "   "
+    with pytest.raises(ValueError, match="generated_at"):
+        ingest_distro_cache("rolling", empty_gen)
 
     # Plugin XML parsing: <class_libraries>, missing name defaults to type, malformed XML skipped gracefully
     parsed_plugins = parse_plugin_definitions(

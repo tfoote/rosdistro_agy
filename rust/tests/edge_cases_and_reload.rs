@@ -154,7 +154,31 @@ fn handles_colocated_edge_cases_ignored_repos_moved_packages_filenames_and_versi
                 "release": {
                     "version": "3.0.0-1",
                     "package.xml": moved_xml,
-                    "CHANGELOG.rst": "3.0.0\n* Initial release\n"
+                    "CHANGELOG.rst": "3.0.0\n* Initial release\n",
+                    "srv_files": ["srv/ShouldBeIgnoredFromRelease.srv"]
+                }
+            }
+        }
+    });
+    val["repositories"]["legacy_underscore_ignore_repo"] = serde_json::json!({
+        "distribution": {
+            "source": {"type": "git", "url": "https://github.com/org/legacy_underscore_ignore.git", "version": "main"},
+            "status": "maintained"
+        },
+        "metadata": {
+            "ref": "dddddddddddddddddddddddddddddddddddddddd",
+            "_ignored": true,
+            "_rosindex_ignore": true
+        },
+        "packages": {
+            "legacy_underscore_kept_pkg": {
+                "source": {
+                    "package_path": "",
+                    "package.xml": concat!(
+                        r#"<?xml version="1.0"?><package format="2"><name>legacy_underscore_kept_pkg</name>"#,
+                        "<version>0.2.0</version><description>Underscore ignore flags are no longer honored</description>",
+                        r#"<maintainer email="dev@example.org">Dev</maintainer><license>MIT</license></package>"#
+                    )
                 }
             }
         }
@@ -166,16 +190,13 @@ fn handles_colocated_edge_cases_ignored_repos_moved_packages_filenames_and_versi
         .validate(&val, "colocated-edge-cases-test")
         .expect("colocated edge cases must validate");
 
-    let catalog = build_distro_catalog(
-        &val,
-        &DistroMeta::from_name_only("rolling"),
-        "2026-12-01T00:00:00Z",
-    )
-    .expect("build catalog");
+    let catalog =
+        build_distro_catalog(&val, &DistroMeta::from_name_only("rolling")).expect("build catalog");
 
     assert_eq!(catalog.last_updated, "2026-12-10T16:45:00Z");
-    // Ignored repo must not index packages
+    // Ignored repo must not index packages; legacy `_ignored` / `_rosindex_ignore` are NOT honored
     assert!(catalog.get_package("apriltag_ros").is_none());
+    assert!(catalog.get_package("legacy_underscore_kept_pkg").is_some());
     // `:{version}` placeholder must be expanded from release_version (`21.2.0-1` -> `21.2.0`)
     assert_eq!(catalog.get_package("rclcpp").unwrap().version, "21.2.0");
 
@@ -190,6 +211,8 @@ fn handles_colocated_edge_cases_ignored_repos_moved_packages_filenames_and_versi
         Some("3.0.0\n* Initial release\n")
     );
     assert_eq!(moved.interfaces.msg_files.len(), 1);
+    assert_eq!(moved.interfaces.msg_files[0].path, "msg/Moved.msg");
+    assert!(moved.interfaces.srv_files.is_empty());
     assert!(
         moved
             .doc_contents
@@ -209,6 +232,14 @@ fn handles_colocated_edge_cases_ignored_repos_moved_packages_filenames_and_versi
     let moved_repo = catalog.get_repo("a_new_repo").unwrap();
     assert!(moved_repo.failed_info.is_some());
     assert!(moved_repo.git_ref.is_some());
+
+    // Empty generated_at must fail fast instead of falling back to repo last_update_time
+    let mut empty_gen = val.clone();
+    empty_gen["generated_at"] = Value::String("   ".to_string());
+    assert!(
+        build_distro_catalog(&empty_gen, &DistroMeta::from_name_only("rolling")).is_err(),
+        "empty generated_at must fail fast"
+    );
 }
 
 #[test]
