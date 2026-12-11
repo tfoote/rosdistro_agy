@@ -446,80 +446,6 @@ def build_rosdep_resources(ubuntu_codename):
     }
 
 
-def _export_pkg_dict(pkg_dict):
-    out = {}
-    for k, v in pkg_dict.items():
-        if k in ("_truncation", "truncation"):
-            if isinstance(v, dict) and v:
-                out["truncation"] = copy.deepcopy(v)
-        else:
-            out[k] = copy.deepcopy(v)
-    return out
-
-
-def _colocate_repositories(dist_repos, release_resources, source_repo_resources, failed_source_repos):
-    """Build PR #221 colocated Shape A repositories map from distribution/release/source/failed dicts."""
-    rel_pkg_to_repo = {}
-    for repo_name, r_spec in dist_repos.items():
-        rel_spec = r_spec.get("release")
-        if isinstance(rel_spec, dict):
-            for pkg_name in (rel_spec.get("packages") or [repo_name]):
-                rel_pkg_to_repo[pkg_name] = repo_name
-
-    src_pkg_to_repo = {}
-    for repo_name, r_cache in source_repo_resources.items():
-        for k, v in r_cache.items():
-            if not k.startswith("_") and isinstance(v, dict):
-                src_pkg_to_repo.setdefault(k, repo_name)
-
-    rel_pkgs_by_repo = {}
-    for pkg_name, pkg_data in release_resources.items():
-        owner = rel_pkg_to_repo.get(pkg_name) or src_pkg_to_repo.get(pkg_name) or pkg_name
-        rel_pkgs_by_repo.setdefault(owner, {})[pkg_name] = pkg_data
-
-    all_repos = sorted(
-        set(dist_repos.keys())
-        | set(source_repo_resources.keys())
-        | set(failed_source_repos.keys())
-        | set(rel_pkgs_by_repo.keys())
-    )
-    out = {}
-    for repo_name in all_repos:
-        entry = {}
-        if repo_name in dist_repos:
-            entry["distribution"] = copy.deepcopy(dist_repos[repo_name])
-        if repo_name in source_repo_resources:
-            r_cache = source_repo_resources[repo_name]
-            meta = {}
-            for k, v in r_cache.items():
-                if not k.startswith("_"):
-                    continue
-                if k == "_truncation":
-                    if isinstance(v, dict) and v:
-                        meta["truncation"] = {
-                            (tk[1:] if tk.startswith("_") else tk): copy.deepcopy(tv)
-                            for tk, tv in v.items()
-                        }
-                else:
-                    meta[k[1:]] = copy.deepcopy(v)
-            meta.setdefault("ref", None)
-            entry["metadata"] = meta
-
-        packages = {}
-        for pkg_name, pkg_data in sorted(rel_pkgs_by_repo.get(repo_name, {}).items()):
-            packages.setdefault(pkg_name, {})["release"] = _export_pkg_dict(pkg_data)
-        if repo_name in source_repo_resources:
-            r_cache = source_repo_resources[repo_name]
-            for pkg_name in sorted(k for k, v in r_cache.items() if not k.startswith("_") and isinstance(v, dict)):
-                packages.setdefault(pkg_name, {})["source"] = _export_pkg_dict(r_cache[pkg_name])
-        entry["packages"] = packages
-
-        if repo_name in failed_source_repos:
-            entry["source_failure"] = copy.deepcopy(failed_source_repos[repo_name])
-        out[repo_name] = entry
-    return out
-
-
 def build_distro_cache(distro, ver_bump, dist_meta):
     is_humble = distro == "humble"
     is_rolling = distro == "rolling"
@@ -664,7 +590,7 @@ def build_distro_cache(distro, ver_bump, dist_meta):
     )
     nav2_planner_readme = make_long_readme("nav2_planner", "Global path planner server supporting Nav2 pluginlib planner plugins and dynamic costmap queries.")
 
-    # 6. slam_toolbox (structured _truncation on README.md, NO sentinel line)
+    # 6. slam_toolbox (structured truncation on README.md, NO sentinel line)
     slam_xml = make_pkg_xml_v2(
         "slam_toolbox", ver("2.7.0"),
         "Slam Toolbox provides 2D LiDAR SLAM, pose-graph mapping, localization, and map serialization for ROS 2 mobile robots.",
@@ -749,7 +675,7 @@ def build_distro_cache(distro, ver_bump, dist_meta):
     )
     vendor_lidar_readme = make_long_readme("vendor_lidar_driver", "Third-party release-only driver publishing `sensor_msgs/LaserScan` and `PointCloud2` topics over USB/Ethernet.")
 
-    # 12. doc_only_perception (doc-only repo, truncated root _readme and _contributing)
+    # 12. doc_only_perception (doc-only repo, truncated root readme and contributing)
     pc2scan_xml = make_pkg_xml_v2(
         "pointcloud_to_laserscan", ver("2.0.0"),
         "Converts a 3D PointCloud2 sensor message into a 2D LaserScan for planar SLAM and costmap navigation.",
@@ -793,182 +719,6 @@ def build_distro_cache(distro, ver_bump, dist_meta):
         deps={"buildtool_depend": ["ament_cmake"], "depend": ["rclcpp", "nav2_core", "geometry_msgs"]},
         plugins=None,
     )
-
-    repositories = {
-        "variants": {
-            "source": {"type": "git", "url": "https://github.com/ros2/variants.git", "version": branch},
-            "release": {
-                "packages": ["ros_core", "ros_base", "desktop", "desktop_full"],
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://github.com/ros2-gbp/variants-release.git",
-                "version": f"{ver('0.10.0')}-1",
-            },
-            "status": "maintained",
-        },
-        "rclcpp": {
-            "source": {"type": "git", "url": "https://github.com/ros2/rclcpp.git", "version": branch},
-            "release": {
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://github.com/ros2-gbp/rclcpp-release.git",
-                "version": f"{ver('21.0.0')}-1",
-            },
-            "status": "maintained",
-        },
-        "rclpy": {
-            "source": {"type": "git", "url": "https://github.com/ros2/rclpy.git", "version": branch},
-            "release": {
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://github.com/ros2-gbp/rclpy-release.git",
-                "version": f"{ver('5.0.0')}-1",
-            },
-            "status": "maintained",
-        },
-        "common_interfaces": {
-            "source": {"type": "git", "url": "https://github.com/ros2/common_interfaces.git", "version": branch},
-            "release": {
-                "packages": ["std_msgs", "geometry_msgs", "sensor_msgs", "nav_msgs"],
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://github.com/ros2-gbp/common_interfaces-release.git",
-                "version": f"{ver('4.2.0')}-1",
-            },
-            "status": "maintained",
-        },
-        "navigation2": {
-            "source": {"type": "git", "url": "https://github.com/ros-navigation/navigation2.git", "version": branch},
-            "release": {
-                "packages": ["nav2_msgs", "nav2_core", "nav2_bt_navigator", "nav2_planner", "nav2_bringup"],
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://github.com/ros2-gbp/navigation2-release.git",
-                "version": f"{ver('1.2.0')}-1",
-            },
-            "status": "maintained",
-        },
-        "slam_toolbox": {
-            "source": {"type": "git", "url": "https://github.com/SteveMacenski/slam_toolbox.git", "version": branch},
-            "release": {
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://github.com/SteveMacenski/slam_toolbox-release.git",
-                "version": f"{ver('2.7.0')}-1",
-            },
-            "status": "maintained",
-        },
-        "apriltag_ros": {
-            "source": {"type": "git", "url": "https://gitlab.com/ros-perception/apriltag_ros.git", "version": branch},
-            "release": {
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://gitlab.com/ros-perception/apriltag_ros-release.git",
-                "version": f"{ver('3.1.0')}-1",
-            },
-            "status": "maintained",
-        },
-        "image_pipeline": {
-            "source": {"type": "git", "url": "https://github.com/ros-perception/image_pipeline.git", "version": branch},
-            "release": {
-                "packages": ["camera_calibration", "image_proc"],
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://github.com/ros2-gbp/image_pipeline-release.git",
-                "version": f"{ver('3.0.0')}-1",
-            },
-            "status": "maintained",
-        },
-        "ros2_control": {
-            "source": {"type": "git", "url": "https://github.com/ros-controls/ros2_control.git", "version": branch},
-            "release": {
-                "packages": ["controller_interface", "diff_drive_controller"],
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://github.com/ros2-gbp/ros2_control-release.git",
-                "version": f"{ver('4.1.0')}-1",
-            },
-            "status": "maintained",
-        },
-        "tf_tools": {
-            "source": {"type": "git", "url": "https://github.com/ros2/geometry2.git", "version": branch},
-            "release": {
-                "packages": ["tf2_ros", "legacy_tf_bridge"],
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://github.com/ros2-gbp/geometry2-release.git",
-                "version": f"{ver('0.32.0')}-1",
-            },
-            "status": "maintained" if is_humble else "developed",
-            "status_per_package": {} if is_humble else {
-                "legacy_tf_bridge": {
-                    "status": "end-of-life",
-                    "status_description": "Use tf2_ros directly in Jazzy and Rolling.",
-                }
-            },
-        },
-        "vendor_lidar_sdk": {
-            "release": {
-                "packages": ["vendor_lidar_driver"],
-                "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
-                "url": "https://github.com/vendor-robotics/vendor_lidar_driver-release.git",
-                "version": f"{ver('1.4.0')}-1",
-            },
-            "status": "maintained",
-        },
-        "doc_only_perception": {
-            "doc": {"type": "git", "url": "https://github.com/ros-perception/pointcloud_to_laserscan.git", "version": branch},
-            "status": "maintained",
-        },
-        "fmt1_bridge_utils": {
-            "source": {"type": "git", "url": "https://bitbucket.org/ros-utils/fmt1_bridge_utils.git", "version": branch},
-            "status": "developed",
-        },
-        "broken_upstream_driver": {
-            "source": {"type": "git", "url": "https://github.com/example-broken/broken_upstream_driver.git", "version": branch},
-            "status": "end-of-life",
-        },
-        "flaky_teleop_repo": {
-            "source": {"type": "git", "url": "https://github.com/example-flaky/flaky_teleop_repo.git", "version": branch},
-            "status": "maintained",
-        },
-    }
-
-    if is_rolling:
-        repositories["rolling_experimental"] = {
-            "source": {"type": "git", "url": "https://github.com/ros-navigation/rolling_experimental.git", "version": "main"},
-            "status": "developed",
-        }
-
-    dist_file = {
-        "type": "distribution",
-        "version": 2,
-        "release_platforms": {"ubuntu": [dist_meta["ubuntu"]]},
-        "repositories": repositories,
-    }
-
-    release_resources = {
-        "ros_core": {"version": f"{ver('0.10.0')}-1", "package.xml": ros_core_xml, "README.md": None, "CHANGELOG.rst": None},
-        "ros_base": {"version": f"{ver('0.10.0')}-1", "package.xml": ros_base_xml, "README.md": None, "CHANGELOG.rst": None},
-        "desktop": {"version": f"{ver('0.10.0')}-1", "package.xml": desktop_xml, "README.md": None, "CHANGELOG.rst": None},
-        "desktop_full": {"version": f"{ver('0.10.0')}-1", "package.xml": desktop_full_xml, "README.md": None, "CHANGELOG.rst": None},
-        "rclcpp": {"version": f"{ver('21.0.0')}-1", "package.xml": rclcpp_xml, "README.md": rclcpp_readme, "CHANGELOG.rst": None},
-        "rclpy": {"version": f"{ver('5.0.0')}-1", "package.xml": rclpy_xml, "README.md": rclpy_readme, "CHANGELOG.rst": None},
-        "std_msgs": {"version": f"{ver('4.2.0')}-1", "package.xml": std_msgs_xml, "README.md": None, "CHANGELOG.rst": None},
-        "geometry_msgs": {"version": f"{ver('4.2.0')}-1", "package.xml": geometry_msgs_xml, "README.md": None, "CHANGELOG.rst": None},
-        "sensor_msgs": {"version": f"{ver('4.2.0')}-1", "package.xml": sensor_msgs_xml, "README.md": None, "CHANGELOG.rst": None},
-        "nav_msgs": {"version": f"{ver('4.2.0')}-1", "package.xml": nav_msgs_xml, "README.md": None, "CHANGELOG.rst": None},
-        "nav2_msgs": {"version": f"{ver('1.2.0')}-1", "package.xml": nav2_msgs_xml, "README.md": None, "CHANGELOG.rst": None},
-        "nav2_core": {"version": f"{ver('1.2.0')}-1", "package.xml": nav2_core_xml, "README.md": None, "CHANGELOG.rst": None},
-        "nav2_bt_navigator": {"version": f"{ver('1.2.0')}-1", "package.xml": nav2_bt_xml, "README.md": None, "CHANGELOG.rst": None},
-        "nav2_planner": {"version": f"{ver('1.2.0')}-1", "package.xml": nav2_planner_xml, "README.md": nav2_planner_readme, "CHANGELOG.rst": None},
-        "nav2_bringup": {"version": f"{ver('1.2.0')}-1", "package.xml": nav2_bringup_xml, "README.md": None, "CHANGELOG.rst": None},
-        "slam_toolbox": {
-            "version": f"{ver('2.7.0')}-1",
-            "package.xml": slam_xml,
-            "README.md": slam_readme,
-            "CHANGELOG.rst": slam_changelog,
-            "_truncation": {"README.md": slam_readme_trunc},
-        },
-        "apriltag_ros": {"version": f"{ver('3.1.0')}-1", "package.xml": apriltag_xml, "README.md": apriltag_readme, "CHANGELOG.rst": None},
-        "camera_calibration": {"version": f"{ver('3.0.0')}-1", "package.xml": camera_cal_xml, "README.md": None, "CHANGELOG.rst": None},
-        "image_proc": {"version": f"{ver('3.0.0')}-1", "package.xml": image_proc_xml, "README.md": None, "CHANGELOG.rst": None},
-        "controller_interface": {"version": f"{ver('4.1.0')}-1", "package.xml": ctrl_iface_xml, "README.md": None, "CHANGELOG.rst": None},
-        "diff_drive_controller": {"version": f"{ver('4.1.0')}-1", "package.xml": diff_drive_xml, "README.md": None, "CHANGELOG.rst": None},
-        "tf2_ros": {"version": f"{ver('0.32.0')}-1", "package.xml": tf2_ros_xml, "README.md": None, "CHANGELOG.rst": None},
-        "legacy_tf_bridge": {"version": f"{ver('1.0.0')}-1", "package.xml": legacy_tf_xml, "README.md": None, "CHANGELOG.rst": None},
-        "vendor_lidar_driver": {"version": f"{ver('1.4.0')}-1", "package.xml": vendor_lidar_xml, "README.md": vendor_lidar_readme, "CHANGELOG.rst": None},
-    }
 
     # Interface definitions & plugin XMLs & launch summaries
     laserscan_def = (
@@ -1173,341 +923,627 @@ def build_distro_cache(distro, ver_bump, dist_meta):
     }
 
     ts_update = "2026-11-30T23:00:00Z"
-    source_repo_resources = {
+
+    def rel_pkg(version_str, pkg_xml, readme=None, changelog=None, truncation=None):
+        entry = {
+            "version": version_str,
+            "package.xml": pkg_xml,
+            "README.md": readme,
+            "CHANGELOG.rst": changelog,
+        }
+        if truncation:
+            entry["truncation"] = truncation
+        return entry
+
+    repositories = {
         "variants": {
-            "_ref": sha("variants"),
-            "_last_update_time": ts_update,
-            "_stars": 180,
-            "_description": "ROS 2 metapackage variants (ros_core, ros_base, desktop, desktop_full)",
-            "_tags": ["variants", "metapackages", "ros2"],
-            "_last_commit_time": "2026-10-01T08:00:00Z",
-            "ros_core": {"package_path": "ros_core", "package.xml": ros_core_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
-            "ros_base": {"package_path": "ros_base", "package.xml": ros_base_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
-            "desktop": {"package_path": "desktop", "package.xml": desktop_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
-            "desktop_full": {"package_path": "desktop_full", "package.xml": desktop_full_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/ros2/variants.git", "version": branch},
+                "release": {
+                    "packages": ["ros_core", "ros_base", "desktop", "desktop_full"],
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/ros2-gbp/variants-release.git",
+                    "version": f"{ver('0.10.0')}-1",
+                },
+                "status": "maintained",
+            },
+            "metadata": {
+                "ref": sha("variants"),
+                "last_update_time": ts_update,
+                "stars": 180,
+                "description": "ROS 2 metapackage variants (ros_core, ros_base, desktop, desktop_full)",
+                "tags": ["variants", "metapackages", "ros2"],
+                "last_commit_time": "2026-10-01T08:00:00Z",
+            },
+            "packages": {
+                "ros_core": {
+                    "release": rel_pkg(f"{ver('0.10.0')}-1", ros_core_xml),
+                    "source": {"package_path": "ros_core", "package.xml": ros_core_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+                "ros_base": {
+                    "release": rel_pkg(f"{ver('0.10.0')}-1", ros_base_xml),
+                    "source": {"package_path": "ros_base", "package.xml": ros_base_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+                "desktop": {
+                    "release": rel_pkg(f"{ver('0.10.0')}-1", desktop_xml),
+                    "source": {"package_path": "desktop", "package.xml": desktop_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+                "desktop_full": {
+                    "release": rel_pkg(f"{ver('0.10.0')}-1", desktop_full_xml),
+                    "source": {"package_path": "desktop_full", "package.xml": desktop_full_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+            },
         },
         "rclcpp": {
-            "_ref": sha("rclcpp"),
-            "_last_update_time": ts_update,
-            "_stars": 950,
-            "_description": "rclcpp (ROS Client Library for C++)",
-            "_tags": ["cpp", "client-library", "ros2"],
-            "_last_commit_time": "2026-11-28T15:30:00Z",
-            "rclcpp": {"package_path": "rclcpp", "package.xml": rclcpp_xml, "README.md": rclcpp_readme, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/ros2/rclcpp.git", "version": branch},
+                "release": {
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/ros2-gbp/rclcpp-release.git",
+                    "version": f"{ver('21.0.0')}-1",
+                },
+                "status": "maintained",
+            },
+            "metadata": {
+                "ref": sha("rclcpp"),
+                "last_update_time": ts_update,
+                "stars": 950,
+                "description": "rclcpp (ROS Client Library for C++)",
+                "tags": ["cpp", "client-library", "ros2"],
+                "last_commit_time": "2026-11-28T15:30:00Z",
+            },
+            "packages": {
+                "rclcpp": {
+                    "release": rel_pkg(f"{ver('21.0.0')}-1", rclcpp_xml, readme=rclcpp_readme),
+                    "source": {"package_path": "rclcpp", "package.xml": rclcpp_xml, "README.md": rclcpp_readme, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+            },
         },
         "rclpy": {
-            "_ref": sha("rclpy"),
-            "_last_update_time": ts_update,
-            "_stars": 620,
-            "_description": "rclpy (ROS Client Library for Python)",
-            "_tags": ["python", "client-library", "ros2"],
-            "_last_commit_time": "2026-11-26T11:20:00Z",
-            "rclpy": {"package_path": "rclpy", "package.xml": rclpy_xml, "README.md": rclpy_readme, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/ros2/rclpy.git", "version": branch},
+                "release": {
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/ros2-gbp/rclpy-release.git",
+                    "version": f"{ver('5.0.0')}-1",
+                },
+                "status": "maintained",
+            },
+            "metadata": {
+                "ref": sha("rclpy"),
+                "last_update_time": ts_update,
+                "stars": 620,
+                "description": "rclpy (ROS Client Library for Python)",
+                "tags": ["python", "client-library", "ros2"],
+                "last_commit_time": "2026-11-26T11:20:00Z",
+            },
+            "packages": {
+                "rclpy": {
+                    "release": rel_pkg(f"{ver('5.0.0')}-1", rclpy_xml, readme=rclpy_readme),
+                    "source": {"package_path": "rclpy", "package.xml": rclpy_xml, "README.md": rclpy_readme, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+            },
         },
         "common_interfaces": {
-            "_ref": sha("common_interfaces"),
-            "_last_update_time": ts_update,
-            "_stars": 510,
-            "_description": "Standard ROS 2 messages and services for robotics",
-            "_tags": ["messages", "interfaces", "ros2"],
-            "_last_commit_time": "2026-11-22T09:00:00Z",
-            "std_msgs": {
-                "package_path": "std_msgs",
-                "package.xml": std_msgs_xml,
-                "launch_files": [],
-                "msg_files": ["msg/Bool.msg", "msg/Header.msg", "msg/String.msg"],
-                "srv_files": [],
-                "action_files": [],
-                "msg_definitions": {
-                    "msg/Bool.msg": "bool data",
-                    "msg/Header.msg": "builtin_interfaces/Time stamp\nstring frame_id",
-                    "msg/String.msg": "string data",
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/ros2/common_interfaces.git", "version": branch},
+                "release": {
+                    "packages": ["std_msgs", "geometry_msgs", "sensor_msgs", "nav_msgs"],
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/ros2-gbp/common_interfaces-release.git",
+                    "version": f"{ver('4.2.0')}-1",
                 },
+                "status": "maintained",
             },
-            "geometry_msgs": {
-                "package_path": "geometry_msgs",
-                "package.xml": geometry_msgs_xml,
-                "launch_files": [],
-                "msg_files": ["msg/PoseStamped.msg", "msg/TransformStamped.msg", "msg/Twist.msg"],
-                "srv_files": [],
-                "action_files": [],
-                "msg_definitions": {
-                    "msg/PoseStamped.msg": "std_msgs/Header header\nPose pose",
-                    "msg/TransformStamped.msg": "std_msgs/Header header\nstring child_frame_id\nTransform transform",
-                    "msg/Twist.msg": "Vector3 linear\nVector3 angular",
-                },
+            "metadata": {
+                "ref": sha("common_interfaces"),
+                "last_update_time": ts_update,
+                "stars": 510,
+                "description": "Standard ROS 2 messages and services for robotics",
+                "tags": ["messages", "interfaces", "ros2"],
+                "last_commit_time": "2026-11-22T09:00:00Z",
             },
-            "sensor_msgs": {
-                "package_path": "sensor_msgs",
-                "package.xml": sensor_msgs_xml,
-                "launch_files": [],
-                "msg_files": ["msg/Image.msg", "msg/Imu.msg", "msg/LaserScan.msg", "msg/PointCloud2.msg"],
-                "srv_files": ["srv/SetCameraInfo.srv"],
-                "action_files": [],
-                "msg_definitions": {
-                    "msg/Image.msg": image_def,
-                    "msg/Imu.msg": imu_def,
-                    "msg/LaserScan.msg": laserscan_def,
-                    "msg/PointCloud2.msg": pointcloud2_def,
+            "packages": {
+                "std_msgs": {
+                    "release": rel_pkg(f"{ver('4.2.0')}-1", std_msgs_xml),
+                    "source": {
+                        "package_path": "std_msgs",
+                        "package.xml": std_msgs_xml,
+                        "launch_files": [],
+                        "msg_files": ["msg/Bool.msg", "msg/Header.msg", "msg/String.msg"],
+                        "srv_files": [],
+                        "action_files": [],
+                        "msg_definitions": {
+                            "msg/Bool.msg": "bool data",
+                            "msg/Header.msg": "builtin_interfaces/Time stamp\nstring frame_id",
+                            "msg/String.msg": "string data",
+                        },
+                    },
                 },
-                "srv_definitions": {
-                    "srv/SetCameraInfo.srv": "sensor_msgs/CameraInfo camera_info\n---\nbool success\nstring status_message",
+                "geometry_msgs": {
+                    "release": rel_pkg(f"{ver('4.2.0')}-1", geometry_msgs_xml),
+                    "source": {
+                        "package_path": "geometry_msgs",
+                        "package.xml": geometry_msgs_xml,
+                        "launch_files": [],
+                        "msg_files": ["msg/PoseStamped.msg", "msg/TransformStamped.msg", "msg/Twist.msg"],
+                        "srv_files": [],
+                        "action_files": [],
+                        "msg_definitions": {
+                            "msg/PoseStamped.msg": "std_msgs/Header header\nPose pose",
+                            "msg/TransformStamped.msg": "std_msgs/Header header\nstring child_frame_id\nTransform transform",
+                            "msg/Twist.msg": "Vector3 linear\nVector3 angular",
+                        },
+                    },
                 },
-            },
-            "nav_msgs": {
-                "package_path": "nav_msgs",
-                "package.xml": nav_msgs_xml,
-                "launch_files": [],
-                "msg_files": ["msg/OccupancyGrid.msg", "msg/Odometry.msg", "msg/Path.msg"],
-                "srv_files": ["srv/GetMap.srv", "srv/GetPlan.srv"],
-                "action_files": [],
-                "msg_definitions": {
-                    "msg/OccupancyGrid.msg": "std_msgs/Header header\nMapMetaData info\nint8[] data",
-                    "msg/Odometry.msg": "std_msgs/Header header\nstring child_frame_id\ngeometry_msgs/PoseWithCovariance pose\ngeometry_msgs/TwistWithCovariance twist",
-                    "msg/Path.msg": "std_msgs/Header header\ngeometry_msgs/PoseStamped[] poses",
+                "sensor_msgs": {
+                    "release": rel_pkg(f"{ver('4.2.0')}-1", sensor_msgs_xml),
+                    "source": {
+                        "package_path": "sensor_msgs",
+                        "package.xml": sensor_msgs_xml,
+                        "launch_files": [],
+                        "msg_files": ["msg/Image.msg", "msg/Imu.msg", "msg/LaserScan.msg", "msg/PointCloud2.msg"],
+                        "srv_files": ["srv/SetCameraInfo.srv"],
+                        "action_files": [],
+                        "msg_definitions": {
+                            "msg/Image.msg": image_def,
+                            "msg/Imu.msg": imu_def,
+                            "msg/LaserScan.msg": laserscan_def,
+                            "msg/PointCloud2.msg": pointcloud2_def,
+                        },
+                        "srv_definitions": {
+                            "srv/SetCameraInfo.srv": "sensor_msgs/CameraInfo camera_info\n---\nbool success\nstring status_message",
+                        },
+                    },
                 },
-                "srv_definitions": {
-                    "srv/GetMap.srv": "---\nOccupancyGrid map",
-                    "srv/GetPlan.srv": None,
+                "nav_msgs": {
+                    "release": rel_pkg(f"{ver('4.2.0')}-1", nav_msgs_xml),
+                    "source": {
+                        "package_path": "nav_msgs",
+                        "package.xml": nav_msgs_xml,
+                        "launch_files": [],
+                        "msg_files": ["msg/OccupancyGrid.msg", "msg/Odometry.msg", "msg/Path.msg"],
+                        "srv_files": ["srv/GetMap.srv", "srv/GetPlan.srv"],
+                        "action_files": [],
+                        "msg_definitions": {
+                            "msg/OccupancyGrid.msg": "std_msgs/Header header\nMapMetaData info\nint8[] data",
+                            "msg/Odometry.msg": "std_msgs/Header header\nstring child_frame_id\ngeometry_msgs/PoseWithCovariance pose\ngeometry_msgs/TwistWithCovariance twist",
+                            "msg/Path.msg": "std_msgs/Header header\ngeometry_msgs/PoseStamped[] poses",
+                        },
+                        "srv_definitions": {
+                            "srv/GetMap.srv": "---\nOccupancyGrid map",
+                            "srv/GetPlan.srv": None,
+                        },
+                    },
                 },
             },
         },
         "navigation2": {
-            "_ref": sha("navigation2"),
-            "_last_update_time": ts_update,
-            "_stars": 3100,
-            "_description": "ROS 2 Navigation Framework and System",
-            "_tags": ["navigation", "nav2", "planning", "ros2"],
-            "_last_commit_time": "2026-11-29T18:45:00Z",
-            "_contributing": "# Contributing to Navigation2\n\nPlease follow ROS 2 C++ style guidelines and include unit tests.\n",
-            "_contributing_filename": "CONTRIBUTING.md",
-            "nav2_msgs": {
-                "package_path": "nav2_msgs",
-                "package.xml": nav2_msgs_xml,
-                "launch_files": [],
-                "msg_files": ["msg/Costmap.msg"],
-                "srv_files": ["srv/ClearEntireCostmap.srv"],
-                "action_files": ["action/FollowWaypoints.action", "action/NavigateToPose.action"],
-                "msg_definitions": {"msg/Costmap.msg": "std_msgs/Header header\nCostmapMetaData metadata\nuint8[] data"},
-                "srv_definitions": {"srv/ClearEntireCostmap.srv": clear_costmap_srv_def},
-                "action_definitions": {
-                    "action/FollowWaypoints.action": "geometry_msgs/PoseStamped[] poses\n---\nuint16[] missed_waypoints\n---\nuint32 current_waypoint",
-                    "action/NavigateToPose.action": nav_action_def,
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/ros-navigation/navigation2.git", "version": branch},
+                "release": {
+                    "packages": ["nav2_msgs", "nav2_core", "nav2_bt_navigator", "nav2_planner", "nav2_bringup"],
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/ros2-gbp/navigation2-release.git",
+                    "version": f"{ver('1.2.0')}-1",
                 },
+                "status": "maintained",
             },
-            "nav2_core": {"package_path": "nav2_core", "package.xml": nav2_core_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
-            "nav2_bt_navigator": {"package_path": "nav2_bt_navigator", "package.xml": nav2_bt_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
-            "nav2_planner": {
-                "package_path": "nav2_planner",
-                "package.xml": nav2_planner_xml,
-                "README.md": nav2_planner_readme,
-                "launch_files": [],
-                "msg_files": [],
-                "srv_files": [],
-                "action_files": [],
-                "plugin_definitions": {"global_planner_plugin.xml": nav_plugin_xml},
+            "metadata": {
+                "ref": sha("navigation2"),
+                "last_update_time": ts_update,
+                "stars": 3100,
+                "description": "ROS 2 Navigation Framework and System",
+                "tags": ["navigation", "nav2", "planning", "ros2"],
+                "last_commit_time": "2026-11-29T18:45:00Z",
+                "contributing": "# Contributing to Navigation2\n\nPlease follow ROS 2 C++ style guidelines and include unit tests.\n",
+                "contributing_filename": "CONTRIBUTING.md",
             },
-            "nav2_bringup": {
-                "package_path": "nav2_bringup",
-                "package.xml": nav2_bringup_xml,
-                "launch_files": [
-                    "launch/bringup_launch.py",
-                    "launch/localization_launch.xml",
-                    "launch/nav2_params.yaml",
-                    "launch/navigation_launch.py",
-                ],
-                "msg_files": [],
-                "srv_files": [],
-                "action_files": [],
-                "launch_summaries": {
-                    "launch/bringup_launch.py": bringup_launch_summary,
-                    "launch/localization_launch.xml": localization_xml_summary,
-                    "launch/nav2_params.yaml": non_launch_yaml_summary,
-                    "launch/navigation_launch.py": nav_launch_summary,
+            "packages": {
+                "nav2_msgs": {
+                    "release": rel_pkg(f"{ver('1.2.0')}-1", nav2_msgs_xml),
+                    "source": {
+                        "package_path": "nav2_msgs",
+                        "package.xml": nav2_msgs_xml,
+                        "launch_files": [],
+                        "msg_files": ["msg/Costmap.msg"],
+                        "srv_files": ["srv/ClearEntireCostmap.srv"],
+                        "action_files": ["action/FollowWaypoints.action", "action/NavigateToPose.action"],
+                        "msg_definitions": {"msg/Costmap.msg": "std_msgs/Header header\nCostmapMetaData metadata\nuint8[] data"},
+                        "srv_definitions": {"srv/ClearEntireCostmap.srv": clear_costmap_srv_def},
+                        "action_definitions": {
+                            "action/FollowWaypoints.action": "geometry_msgs/PoseStamped[] poses\n---\nuint16[] missed_waypoints\n---\nuint32 current_waypoint",
+                            "action/NavigateToPose.action": nav_action_def,
+                        },
+                    },
+                },
+                "nav2_core": {
+                    "release": rel_pkg(f"{ver('1.2.0')}-1", nav2_core_xml),
+                    "source": {"package_path": "nav2_core", "package.xml": nav2_core_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+                "nav2_bt_navigator": {
+                    "release": rel_pkg(f"{ver('1.2.0')}-1", nav2_bt_xml),
+                    "source": {"package_path": "nav2_bt_navigator", "package.xml": nav2_bt_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+                "nav2_planner": {
+                    "release": rel_pkg(f"{ver('1.2.0')}-1", nav2_planner_xml, readme=nav2_planner_readme),
+                    "source": {
+                        "package_path": "nav2_planner",
+                        "package.xml": nav2_planner_xml,
+                        "README.md": nav2_planner_readme,
+                        "launch_files": [],
+                        "msg_files": [],
+                        "srv_files": [],
+                        "action_files": [],
+                        "plugin_definitions": {"global_planner_plugin.xml": nav_plugin_xml},
+                    },
+                },
+                "nav2_bringup": {
+                    "release": rel_pkg(f"{ver('1.2.0')}-1", nav2_bringup_xml),
+                    "source": {
+                        "package_path": "nav2_bringup",
+                        "package.xml": nav2_bringup_xml,
+                        "launch_files": [
+                            "launch/bringup_launch.py",
+                            "launch/localization_launch.xml",
+                            "launch/nav2_params.yaml",
+                            "launch/navigation_launch.py",
+                        ],
+                        "msg_files": [],
+                        "srv_files": [],
+                        "action_files": [],
+                        "launch_summaries": {
+                            "launch/bringup_launch.py": bringup_launch_summary,
+                            "launch/localization_launch.xml": localization_xml_summary,
+                            "launch/nav2_params.yaml": non_launch_yaml_summary,
+                            "launch/navigation_launch.py": nav_launch_summary,
+                        },
+                    },
                 },
             },
         },
         "slam_toolbox": {
-            "_ref": sha("slam_toolbox"),
-            "_last_update_time": ts_update,
-            "_stars": 2400,
-            "_description": "Slam Toolbox for lifelong mapping and localization in potentially massive maps with ROS",
-            "_tags": ["slam", "lidar", "mapping", "ros2"],
-            "_last_commit_time": "2026-11-27T14:10:00Z",
-            "_contributing": slam_contributing,
-            "_contributing_filename": "CONTRIBUTING.md",
-            "slam_toolbox": {
-                "package_path": "",
-                "package.xml": slam_xml,
-                "README.md": slam_readme,
-                "CHANGELOG.rst": slam_changelog,
-                "_truncation": {"README.md": slam_readme_trunc},
-                "launch_files": ["launch/offline_launch.py", "launch/online_async_launch.py"],
-                "msg_files": [],
-                "srv_files": ["srv/Pause.srv", "srv/SaveMap.srv", "srv/SerializePoseGraph.srv"],
-                "action_files": [],
-                "srv_definitions": {
-                    "srv/Pause.srv": "---\nbool status",
-                    "srv/SaveMap.srv": "std_msgs/String name\n---\nuint8 result",
-                    "srv/SerializePoseGraph.srv": "string filename\n---\nuint8 result",
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/SteveMacenski/slam_toolbox.git", "version": branch},
+                "release": {
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/SteveMacenski/slam_toolbox-release.git",
+                    "version": f"{ver('2.7.0')}-1",
                 },
-                "launch_summaries": {
-                    "launch/offline_launch.py": slam_offline_summary,
-                    "launch/online_async_launch.py": slam_online_summary,
+                "status": "maintained",
+            },
+            "metadata": {
+                "ref": sha("slam_toolbox"),
+                "last_update_time": ts_update,
+                "stars": 2400,
+                "description": "Slam Toolbox for lifelong mapping and localization in potentially massive maps with ROS",
+                "tags": ["slam", "lidar", "mapping", "ros2"],
+                "last_commit_time": "2026-11-27T14:10:00Z",
+                "contributing": slam_contributing,
+                "contributing_filename": "CONTRIBUTING.md",
+            },
+            "packages": {
+                "slam_toolbox": {
+                    "release": rel_pkg(
+                        f"{ver('2.7.0')}-1",
+                        slam_xml,
+                        readme=slam_readme,
+                        changelog=slam_changelog,
+                        truncation={"README.md": copy.deepcopy(slam_readme_trunc)},
+                    ),
+                    "source": {
+                        "package_path": "",
+                        "package.xml": slam_xml,
+                        "README.md": slam_readme,
+                        "CHANGELOG.rst": slam_changelog,
+                        "truncation": {"README.md": copy.deepcopy(slam_readme_trunc)},
+                        "launch_files": ["launch/offline_launch.py", "launch/online_async_launch.py"],
+                        "msg_files": [],
+                        "srv_files": ["srv/Pause.srv", "srv/SaveMap.srv", "srv/SerializePoseGraph.srv"],
+                        "action_files": [],
+                        "srv_definitions": {
+                            "srv/Pause.srv": "---\nbool status",
+                            "srv/SaveMap.srv": "std_msgs/String name\n---\nuint8 result",
+                            "srv/SerializePoseGraph.srv": "string filename\n---\nuint8 result",
+                        },
+                        "launch_summaries": {
+                            "launch/offline_launch.py": slam_offline_summary,
+                            "launch/online_async_launch.py": slam_online_summary,
+                        },
+                    },
                 },
             },
         },
         "apriltag_ros": {
-            "_ref": sha("apriltag_ros"),
-            "_last_update_time": ts_update,
-            "_stars": 410,
-            "_description": "ROS 2 wrapper for AprilTag 3 visual fiducial detector",
-            "_tags": ["apriltag", "fiducial", "vision", "perception", "ros2"],
-            "_last_commit_time": "2026-11-18T10:00:00Z",
-            "apriltag_ros": {
-                "package_path": "",
-                "package.xml": apriltag_xml,
-                "README.md": apriltag_readme,
-                "launch_files": ["launch/tag_36h11.launch.yml"],
-                "msg_files": ["msg/AprilTagDetection.msg", "msg/AprilTagDetectionArray.msg"],
-                "srv_files": [],
-                "action_files": [],
-                "msg_definitions": {
-                    "msg/AprilTagDetection.msg": "string family\nint32 id\nfloat64 decision_margin\ngeometry_msgs/Point centre",
-                    "msg/AprilTagDetectionArray.msg": "std_msgs/Header header\nAprilTagDetection[] detections",
+            "distribution": {
+                "source": {"type": "git", "url": "https://gitlab.com/ros-perception/apriltag_ros.git", "version": branch},
+                "release": {
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://gitlab.com/ros-perception/apriltag_ros-release.git",
+                    "version": f"{ver('3.1.0')}-1",
                 },
-                "launch_summaries": {
-                    "launch/tag_36h11.launch.yml": apriltag_yaml_summary,
+                "status": "maintained",
+            },
+            "metadata": {
+                "ref": sha("apriltag_ros"),
+                "last_update_time": ts_update,
+                "stars": 410,
+                "description": "ROS 2 wrapper for AprilTag 3 visual fiducial detector",
+                "tags": ["apriltag", "fiducial", "vision", "perception", "ros2"],
+                "last_commit_time": "2026-11-18T10:00:00Z",
+            },
+            "packages": {
+                "apriltag_ros": {
+                    "release": rel_pkg(f"{ver('3.1.0')}-1", apriltag_xml, readme=apriltag_readme),
+                    "source": {
+                        "package_path": "",
+                        "package.xml": apriltag_xml,
+                        "README.md": apriltag_readme,
+                        "launch_files": ["launch/tag_36h11.launch.yml"],
+                        "msg_files": ["msg/AprilTagDetection.msg", "msg/AprilTagDetectionArray.msg"],
+                        "srv_files": [],
+                        "action_files": [],
+                        "msg_definitions": {
+                            "msg/AprilTagDetection.msg": "string family\nint32 id\nfloat64 decision_margin\ngeometry_msgs/Point centre",
+                            "msg/AprilTagDetectionArray.msg": "std_msgs/Header header\nAprilTagDetection[] detections",
+                        },
+                        "launch_summaries": {
+                            "launch/tag_36h11.launch.yml": apriltag_yaml_summary,
+                        },
+                    },
                 },
             },
         },
         "image_pipeline": {
-            "_ref": sha("image_pipeline"),
-            "_last_update_time": ts_update,
-            "_stars": 880,
-            "_description": "An image processing pipeline for ROS 2 cameras",
-            "_tags": ["vision", "camera", "perception", "ros2"],
-            "_last_commit_time": "2026-11-12T16:00:00Z",
-            "camera_calibration": {
-                "package_path": "camera_calibration",
-                "package.xml": camera_cal_xml,
-                "launch_files": ["launch/cameracalibrator.launch.py"],
-                "msg_files": [],
-                "srv_files": [],
-                "action_files": [],
-                "launch_summaries": {},
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/ros-perception/image_pipeline.git", "version": branch},
+                "release": {
+                    "packages": ["camera_calibration", "image_proc"],
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/ros2-gbp/image_pipeline-release.git",
+                    "version": f"{ver('3.0.0')}-1",
+                },
+                "status": "maintained",
             },
-            "image_proc": {
-                "package_path": "image_proc",
-                "package.xml": image_proc_xml,
-                "launch_files": [],
-                "msg_files": [],
-                "srv_files": [],
-                "action_files": [],
-                "plugin_definitions": {"image_proc_plugins.xml": image_proc_cmake_plugin_xml},
+            "metadata": {
+                "ref": sha("image_pipeline"),
+                "last_update_time": ts_update,
+                "stars": 880,
+                "description": "An image processing pipeline for ROS 2 cameras",
+                "tags": ["vision", "camera", "perception", "ros2"],
+                "last_commit_time": "2026-11-12T16:00:00Z",
+            },
+            "packages": {
+                "camera_calibration": {
+                    "release": rel_pkg(f"{ver('3.0.0')}-1", camera_cal_xml),
+                    "source": {
+                        "package_path": "camera_calibration",
+                        "package.xml": camera_cal_xml,
+                        "launch_files": ["launch/cameracalibrator.launch.py"],
+                        "msg_files": [],
+                        "srv_files": [],
+                        "action_files": [],
+                        "launch_summaries": {},
+                    },
+                },
+                "image_proc": {
+                    "release": rel_pkg(f"{ver('3.0.0')}-1", image_proc_xml),
+                    "source": {
+                        "package_path": "image_proc",
+                        "package.xml": image_proc_xml,
+                        "launch_files": [],
+                        "msg_files": [],
+                        "srv_files": [],
+                        "action_files": [],
+                        "plugin_definitions": {"image_proc_plugins.xml": image_proc_cmake_plugin_xml},
+                    },
+                },
             },
         },
         "ros2_control": {
-            "_ref": sha("ros2_control"),
-            "_last_update_time": ts_update,
-            "_stars": 1450,
-            "_description": "Generic and simple controls framework for ROS 2",
-            "_tags": ["control", "hardware", "controllers", "ros2"],
-            "_last_commit_time": "2026-11-25T20:00:00Z",
-            "controller_interface": {"package_path": "controller_interface", "package.xml": ctrl_iface_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
-            "diff_drive_controller": {
-                "package_path": "diff_drive_controller",
-                "package.xml": diff_drive_xml,
-                "launch_files": [],
-                "msg_files": [],
-                "srv_files": [],
-                "action_files": [],
-                "plugin_definitions": {"diff_drive_plugin.xml": diff_drive_plugin_xml},
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/ros-controls/ros2_control.git", "version": branch},
+                "release": {
+                    "packages": ["controller_interface", "diff_drive_controller"],
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/ros2-gbp/ros2_control-release.git",
+                    "version": f"{ver('4.1.0')}-1",
+                },
+                "status": "maintained",
+            },
+            "metadata": {
+                "ref": sha("ros2_control"),
+                "last_update_time": ts_update,
+                "stars": 1450,
+                "description": "Generic and simple controls framework for ROS 2",
+                "tags": ["control", "hardware", "controllers", "ros2"],
+                "last_commit_time": "2026-11-25T20:00:00Z",
+            },
+            "packages": {
+                "controller_interface": {
+                    "release": rel_pkg(f"{ver('4.1.0')}-1", ctrl_iface_xml),
+                    "source": {"package_path": "controller_interface", "package.xml": ctrl_iface_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+                "diff_drive_controller": {
+                    "release": rel_pkg(f"{ver('4.1.0')}-1", diff_drive_xml),
+                    "source": {
+                        "package_path": "diff_drive_controller",
+                        "package.xml": diff_drive_xml,
+                        "launch_files": [],
+                        "msg_files": [],
+                        "srv_files": [],
+                        "action_files": [],
+                        "plugin_definitions": {"diff_drive_plugin.xml": diff_drive_plugin_xml},
+                    },
+                },
             },
         },
         "tf_tools": {
-            "_ref": sha("tf_tools"),
-            "_last_update_time": ts_update,
-            "_stars": 490,
-            "_description": "Set of packages allowing users to maintain coordinate frame transforms over time",
-            "_tags": ["transforms", "tf2", "ros2"],
-            "_last_commit_time": "2026-11-10T11:30:00Z",
-            "tf2_ros": {"package_path": "tf2_ros", "package.xml": tf2_ros_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
-            "legacy_tf_bridge": {"package_path": "legacy_tf_bridge", "package.xml": legacy_tf_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/ros2/geometry2.git", "version": branch},
+                "release": {
+                    "packages": ["tf2_ros", "legacy_tf_bridge"],
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/ros2-gbp/geometry2-release.git",
+                    "version": f"{ver('0.32.0')}-1",
+                },
+                "status": "maintained" if is_humble else "developed",
+                "status_per_package": {} if is_humble else {
+                    "legacy_tf_bridge": {
+                        "status": "end-of-life",
+                        "status_description": "Use tf2_ros directly in Jazzy and Rolling.",
+                    }
+                },
+            },
+            "metadata": {
+                "ref": sha("tf_tools"),
+                "last_update_time": ts_update,
+                "stars": 490,
+                "description": "Set of packages allowing users to maintain coordinate frame transforms over time",
+                "tags": ["transforms", "tf2", "ros2"],
+                "last_commit_time": "2026-11-10T11:30:00Z",
+            },
+            "packages": {
+                "tf2_ros": {
+                    "release": rel_pkg(f"{ver('0.32.0')}-1", tf2_ros_xml),
+                    "source": {"package_path": "tf2_ros", "package.xml": tf2_ros_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+                "legacy_tf_bridge": {
+                    "release": rel_pkg(f"{ver('1.0.0')}-1", legacy_tf_xml),
+                    "source": {"package_path": "legacy_tf_bridge", "package.xml": legacy_tf_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+            },
+        },
+        "vendor_lidar_sdk": {
+            "distribution": {
+                "release": {
+                    "packages": ["vendor_lidar_driver"],
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/vendor-robotics/vendor_lidar_driver-release.git",
+                    "version": f"{ver('1.4.0')}-1",
+                },
+                "status": "maintained",
+            },
+            "packages": {
+                "vendor_lidar_driver": {
+                    "release": rel_pkg(f"{ver('1.4.0')}-1", vendor_lidar_xml, readme=vendor_lidar_readme),
+                },
+            },
         },
         "doc_only_perception": {
-            "_ref": sha("doc_only_perception"),
-            "_last_update_time": ts_update,
-            "_stars": 310,
-            "_description": "Converts 3D PointCloud2 into 2D LaserScan",
-            "_tags": ["lidar", "pointcloud", "laserscan", "ros2"],
-            "_last_commit_time": "2026-10-20T07:45:00Z",
-            "_readme": pc2scan_root_readme,
-            "_readme_filename": "README.rst",
-            "_contributing": pc2scan_contributing,
-            "_contributing_filename": "CONTRIBUTING.rst",
-            "_truncation": {
-                "_readme": pc2scan_root_trunc,
-                "_contributing": pc2scan_contrib_trunc,
+            "distribution": {
+                "doc": {"type": "git", "url": "https://github.com/ros-perception/pointcloud_to_laserscan.git", "version": branch},
+                "status": "maintained",
             },
-            "pointcloud_to_laserscan": {
-                "package_path": "",
-                "package.xml": pc2scan_xml,
-                "launch_files": ["launch/sample_pointcloud_to_laserscan_launch.py"],
-                "msg_files": [],
-                "srv_files": [],
-                "action_files": [],
-                "launch_summaries": {
-                    "launch/sample_pointcloud_to_laserscan_launch.py": pc2scan_launch_summary,
+            "metadata": {
+                "ref": sha("doc_only_perception"),
+                "last_update_time": ts_update,
+                "stars": 310,
+                "description": "Converts 3D PointCloud2 into 2D LaserScan",
+                "tags": ["lidar", "pointcloud", "laserscan", "ros2"],
+                "last_commit_time": "2026-10-20T07:45:00Z",
+                "readme": pc2scan_root_readme,
+                "readme_filename": "README.rst",
+                "contributing": pc2scan_contributing,
+                "contributing_filename": "CONTRIBUTING.rst",
+                "truncation": {
+                    "readme": pc2scan_root_trunc,
+                    "contributing": pc2scan_contrib_trunc,
+                },
+            },
+            "packages": {
+                "pointcloud_to_laserscan": {
+                    "source": {
+                        "package_path": "",
+                        "package.xml": pc2scan_xml,
+                        "launch_files": ["launch/sample_pointcloud_to_laserscan_launch.py"],
+                        "msg_files": [],
+                        "srv_files": [],
+                        "action_files": [],
+                        "launch_summaries": {
+                            "launch/sample_pointcloud_to_laserscan_launch.py": pc2scan_launch_summary,
+                        },
+                    },
                 },
             },
         },
         "fmt1_bridge_utils": {
-            "_ref": sha("fmt1_bridge_utils"),
-            "_last_update_time": ts_update,
-            "_stars": None,
-            "_description": None,
-            "_tags": None,
-            "_last_commit_time": "2025-05-01T12:00:00Z",
-            "fmt1_bridge_utils": {"package_path": "", "package.xml": fmt1_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+            "distribution": {
+                "source": {"type": "git", "url": "https://bitbucket.org/ros-utils/fmt1_bridge_utils.git", "version": branch},
+                "status": "developed",
+            },
+            "metadata": {
+                "ref": sha("fmt1_bridge_utils"),
+                "last_update_time": ts_update,
+                "stars": None,
+                "description": None,
+                "tags": None,
+                "last_commit_time": "2025-05-01T12:00:00Z",
+            },
+            "packages": {
+                "fmt1_bridge_utils": {
+                    "source": {"package_path": "", "package.xml": fmt1_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+            },
+        },
+        "broken_upstream_driver": {
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/example-broken/broken_upstream_driver.git", "version": branch},
+                "status": "end-of-life",
+            },
+            "packages": {},
+            "source_failure": {
+                "url": "https://github.com/example-broken/broken_upstream_driver.git",
+                "version": branch,
+                "failed_at": "2026-11-30T23:05:00Z",
+                "permanent": True,
+                "error": "HTTP Error 404: Not Found",
+            },
+        },
+        "flaky_teleop_repo": {
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/example-flaky/flaky_teleop_repo.git", "version": branch},
+                "status": "maintained",
+            },
+            "packages": {},
+            "source_failure": {
+                "url": "https://github.com/example-flaky/flaky_teleop_repo.git",
+                "version": branch,
+                "failed_at": "2026-11-30T23:06:00Z",
+                "permanent": False,
+                "error": "Command 'git ls-remote' timed out after 60 seconds",
+            },
         },
     }
 
     if is_rolling:
-        source_repo_resources["rolling_experimental"] = {
-            "_ref": sha("rolling_experimental"),
-            "_last_update_time": ts_update,
-            "_stars": 75,
-            "_description": "Experimental MPPI navigation controller only available in Rolling",
-            "_tags": ["navigation", "mppi", "experimental", "ros2"],
-            "_last_commit_time": "2026-11-30T05:00:00Z",
-            "mppi_experimental_controller": {
-                "package_path": "",
-                "package.xml": mppi_xml,
-                "launch_files": [],
-                "msg_files": [],
-                "srv_files": [],
-                "action_files": [],
-                "plugin_definitions": {"mppi_controller_plugin.xml": mppi_cmake_plugin_xml},
+        repositories["rolling_experimental"] = {
+            "distribution": {
+                "source": {"type": "git", "url": "https://github.com/ros-navigation/rolling_experimental.git", "version": "main"},
+                "status": "developed",
+            },
+            "metadata": {
+                "ref": sha("rolling_experimental"),
+                "last_update_time": ts_update,
+                "stars": 75,
+                "description": "Experimental MPPI navigation controller only available in Rolling",
+                "tags": ["navigation", "mppi", "experimental", "ros2"],
+                "last_commit_time": "2026-11-30T05:00:00Z",
+            },
+            "packages": {
+                "mppi_experimental_controller": {
+                    "source": {
+                        "package_path": "",
+                        "package.xml": mppi_xml,
+                        "launch_files": [],
+                        "msg_files": [],
+                        "srv_files": [],
+                        "action_files": [],
+                        "plugin_definitions": {"mppi_controller_plugin.xml": mppi_cmake_plugin_xml},
+                    },
+                },
             },
         }
-
-    failed_source_repos = {
-        "broken_upstream_driver": {
-            "url": "https://github.com/example-broken/broken_upstream_driver.git",
-            "version": branch,
-            "failed_at": "2026-11-30T23:05:00Z",
-            "permanent": True,
-            "error": "HTTP Error 404: Not Found",
-        },
-        "flaky_teleop_repo": {
-            "url": "https://github.com/example-flaky/flaky_teleop_repo.git",
-            "version": branch,
-            "failed_at": "2026-11-30T23:06:00Z",
-            "permanent": False,
-            "error": "Command 'git ls-remote' timed out after 60 seconds",
-        },
-    }
 
     return {
         "type": "cache",
@@ -1519,12 +1555,7 @@ def build_distro_cache(distro, ver_bump, dist_meta):
         "python_version": dist_meta["python_version"],
         "release_platforms": {"ubuntu": [dist_meta["ubuntu"]]},
         "config": make_cache_config(),
-        "repositories": _colocate_repositories(
-            repositories,
-            release_resources,
-            source_repo_resources,
-            failed_source_repos,
-        ),
+        "repositories": repositories,
         "rosdep_resources": build_rosdep_resources(dist_meta["ubuntu"]),
     }
 
@@ -1851,10 +1882,10 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
                     "changelog_trunc": changelog_trunc,
                     "contributing": r_meta.get("contributing"),
                     "contributing_trunc": contrib_trunc if r_meta.get("contributing") else None,
-                    "launch_files": list(p_data.get("launch_files") or r_p.get("launch_files") or []),
-                    "msg_files": list(p_data.get("msg_files") or r_p.get("msg_files") or []),
-                    "srv_files": list(p_data.get("srv_files") or r_p.get("srv_files") or []),
-                    "action_files": list(p_data.get("action_files") or r_p.get("action_files") or []),
+                    "launch_files": list(p_data.get("launch_files") or []),
+                    "msg_files": list(p_data.get("msg_files") or []),
+                    "srv_files": list(p_data.get("srv_files") or []),
+                    "action_files": list(p_data.get("action_files") or []),
                     "msg_definitions": dict(p_data.get("msg_definitions") or {}),
                     "srv_definitions": dict(p_data.get("srv_definitions") or {}),
                     "action_definitions": dict(p_data.get("action_definitions") or {}),
@@ -1897,10 +1928,10 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
                     "changelog_trunc": r_trunc.get("CHANGELOG.rst") if r_p.get("CHANGELOG.rst") else None,
                     "contributing": None,
                     "contributing_trunc": None,
-                    "launch_files": list(r_p.get("launch_files") or []),
-                    "msg_files": list(r_p.get("msg_files") or []),
-                    "srv_files": list(r_p.get("srv_files") or []),
-                    "action_files": list(r_p.get("action_files") or []),
+                    "launch_files": [],
+                    "msg_files": [],
+                    "srv_files": [],
+                    "action_files": [],
                     "msg_definitions": {},
                     "srv_definitions": {},
                     "action_definitions": {},
@@ -2185,10 +2216,6 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
 
 def generate_invalid_fixtures(base_valid):
     INVALID_DIR.mkdir(parents=True, exist_ok=True)
-    # Remove stale legacy invalid fixtures from prior split-layout revisions
-    stale = INVALID_DIR / "empty_distribution_file.json"
-    if stale.exists():
-        stale.unlink()
 
     # 1. v2_cache.json
     dist_repos = {
@@ -2259,8 +2286,7 @@ def generate_invalid_fixtures(base_valid):
 
     # 10. legacy_yaml_cache.yaml.gz (Format 3 YAML must be rejected)
     yaml_bytes = yaml.safe_dump(base_valid, sort_keys=False).encode("utf-8")
-    with gzip.open(INVALID_DIR / "legacy_yaml_cache.yaml.gz", "wb") as f:
-        f.write(yaml_bytes)
+    (INVALID_DIR / "legacy_yaml_cache.yaml.gz").write_bytes(compress_gzip(yaml_bytes))
 
 
 def main():
@@ -2334,10 +2360,6 @@ def main():
         "all_distros": ["humble", "iron", "jazzy", "noetic", "rolling"],
         "distros": {},
     }
-
-    # Remove stale legacy .json.zst fixtures
-    for old_zst in FIXTURES_DIR.glob("*-extended-cache.json.zst"):
-        old_zst.unlink()
 
     rolling_cache = None
     for distro, meta in dist_metas.items():
