@@ -121,6 +121,7 @@ struct HttpCondState {
 struct LocalFileState {
     path: PathBuf,
     mtime: Option<SystemTime>,
+    file_size: u64,
     sha256: [u8; 32],
 }
 
@@ -276,8 +277,9 @@ impl IngestionClient {
                                     format!("failed to read {}", path.display())
                                 })?;
                                 let sha = sha256_bytes(&bytes);
-                                let mtime =
-                                    std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+                                let meta = std::fs::metadata(path).ok();
+                                let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+                                let file_size = meta.map_or(bytes.len() as u64, |m| m.len());
                                 let json_val = parse_format3_cache_bytes(&bytes, &loc_label)?;
                                 validator.validate(&json_val, &label)?;
                                 let catalog = build_distro_catalog(&json_val, &target.meta)?;
@@ -287,6 +289,7 @@ impl IngestionClient {
                                     LocalFileState {
                                         path: path.clone(),
                                         mtime,
+                                        file_size,
                                         sha256: sha,
                                     },
                                 );
@@ -296,6 +299,7 @@ impl IngestionClient {
                         LocalFetchResult::Modified {
                             bytes,
                             mtime,
+                            file_size,
                             sha256,
                         } => {
                             let json_val = parse_format3_cache_bytes(&bytes, &loc_label)?;
@@ -307,6 +311,7 @@ impl IngestionClient {
                                 LocalFileState {
                                     path: path.clone(),
                                     mtime,
+                                    file_size,
                                     sha256,
                                 },
                             );
@@ -428,6 +433,7 @@ impl IngestionClient {
                             LocalFetchResult::Modified {
                                 bytes,
                                 mtime,
+                                file_size,
                                 sha256,
                             } => {
                                 let targets = parse_index_targets(
@@ -441,6 +447,7 @@ impl IngestionClient {
                                     Some(LocalFileState {
                                         path,
                                         mtime,
+                                        file_size,
                                         sha256,
                                     }),
                                     true,
@@ -538,8 +545,23 @@ enum LocalFetchResult {
     Modified {
         bytes: Vec<u8>,
         mtime: Option<SystemTime>,
+        file_size: u64,
         sha256: [u8; 32],
     },
+}
+
+const LOCAL_MTIME_RACY_WINDOW: Duration = Duration::from_secs(2);
+
+/// Return `true` when `mtime` is recent enough that a same-tick overwrite could share the same
+/// timestamp (e.g., Windows ~15.6 ms NTFS timer ticks or rapid test edits), so we verify SHA-256.
+fn is_mtime_racy(mtime: Option<SystemTime>) -> bool {
+    let Some(mt) = mtime else {
+        return true;
+    };
+    match SystemTime::now().duration_since(mt) {
+        Ok(age) => age < LOCAL_MTIME_RACY_WINDOW,
+        Err(_) => true,
+    }
 }
 
 fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
@@ -555,10 +577,13 @@ fn read_local_conditional(path: &Path, prev: Option<&LocalFileState>) -> Result<
     let meta = std::fs::metadata(path)
         .with_context(|| format!("failed to stat local file {}", path.display()))?;
     let mtime = meta.modified().ok();
+    let file_size = meta.len();
     if let Some(p) = prev
         && p.path == path
         && p.mtime.is_some()
         && p.mtime == mtime
+        && p.file_size == file_size
+        && !is_mtime_racy(mtime)
     {
         return Ok(LocalFetchResult::Unchanged);
     }
@@ -574,6 +599,7 @@ fn read_local_conditional(path: &Path, prev: Option<&LocalFileState>) -> Result<
     Ok(LocalFetchResult::Modified {
         bytes,
         mtime,
+        file_size,
         sha256,
     })
 }
