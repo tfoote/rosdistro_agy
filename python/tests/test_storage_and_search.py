@@ -197,12 +197,23 @@ def test_new_tools_interfaces_plugins_and_system_deps(store: SQLiteQueryStore) -
     g_wild = store.get_system_dependency("wildcard_only_dep", os_name="ubuntu", os_version="noble", distro="rolling")
     assert "some-py-pkg" in str(g_wild["resolved"])
 
-    # Repo search & failed repo lookup & compare
+    # Repo search & failed repo / release_failures lookup & compare
     sr = store.search_repos(query="navigation", released_only=True)
     assert sr["results"][0]["name"] == "navigation2"
     assert sr["results"][0]["packages_count"] == 5
+    assert sr["results"][0]["release_failure_count"] == 0
+    sr_tf = store.search_repos(query="tf_tools", distro="rolling")
+    assert any(r["name"] == "tf_tools" and r["failed"] is False and r["release_failure_count"] == 1 for r in sr_tf["results"])
     gr_fail = store.get_repo("broken_upstream_driver", "rolling")
     assert gr_fail["failed_info"]["permanent"] is True
+    assert gr_fail["release_failures"] == {}
+    gr_rel = store.get_repo("broken_release_repo", "rolling")
+    assert gr_rel["failed_info"] is None
+    assert gr_rel["release_failures"]["broken_release_pkg"]["tag"] is None
+    assert gr_rel["release_failures"]["broken_release_pkg"]["permanent"] is False
+    pkg_ltb = store.get_package("legacy_tf_bridge", "rolling")
+    assert pkg_ltb["release_failure"] is not None
+    assert pkg_ltb["release_failure"]["permanent"] is True
     cmp_res = store.compare_package_distros("legacy_tf_bridge")
     assert cmp_res["distros"]["humble"]["is_deprecated"] is False
     assert cmp_res["distros"]["rolling"]["is_deprecated"] is True
