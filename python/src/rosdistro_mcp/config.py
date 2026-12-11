@@ -27,7 +27,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 DEFAULT_INDEX_URL = "https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml"
 DEFAULT_REFRESH_INTERVAL = 900
-PREBUILT_FORMAT_VERSION = 2
+PREBUILT_FORMAT_VERSION = 3
 
 DEFAULT_DISTRO_PRIORITY: tuple[str, ...] = (
     "rolling",

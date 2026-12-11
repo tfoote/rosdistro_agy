@@ -62,6 +62,7 @@ def test_full_golden_parity_all_five_distros(fixtures_dir: Path, tmp_path: Path)
                 "package_count",
                 "repo_count",
                 "failed_repo_count",
+                "release_failure_count",
                 "has_rosdep",
                 "rosdep_key_count",
                 "plugin_count",
@@ -91,6 +92,7 @@ def test_full_golden_parity_all_five_distros(fixtures_dir: Path, tmp_path: Path)
                     "is_deprecated",
                     "released",
                     "release_version",
+                    "release_failure",
                     "core_tier",
                     "plugins",
                     "plugin_classes",
@@ -144,6 +146,7 @@ def test_full_golden_parity_all_five_distros(fixtures_dir: Path, tmp_path: Path)
                     "has_readme",
                     "has_contributing",
                     "failed_info",
+                    "release_failures",
                     "links",
                 ):
                     assert actual_r[field] == g_repo[field], (
@@ -309,6 +312,27 @@ def test_ingestion_edge_cases_and_plugin_xml(fixtures_dir: Path) -> None:
         },
     }
 
+    # Release-failure-only repository (no distribution or source_failure) + omitted optional fields
+    data["repositories"]["only_release_failure_repo"] = {
+        "release_failures": {
+            "orphan_release_pkg": {
+                "url": "https://github.com/org/orphan-release.git",
+                "tag": "release/rolling/orphan_release_pkg/0.1.0-1",
+                "failed_at": "2026-12-11T01:02:03Z",
+            }
+        }
+    }
+    # Cross-repo moved package whose release failed in z_old_repo
+    data["repositories"]["z_old_repo"]["release_failures"] = {
+        "moved_pkg": {
+            "url": "https://github.com/org/z_old_repo-release.git",
+            "version": "3.0.0-1",
+            "failed_at": "2026-12-11T02:00:00Z",
+            "permanent": True,
+            "error": "invalid package.xml in release tag",
+        }
+    }
+
     validator.validate(data, "edge_cases")
     ingested = ingest_distro_cache(
         "rolling",
@@ -329,14 +353,34 @@ def test_ingestion_edge_cases_and_plugin_xml(fixtures_dir: Path) -> None:
     assert ingested.repos["version_placeholder_repo"].ref == "b" * 40
     assert "only_in_failed_repo" in ingested.repos
     assert ingested.repos["only_in_failed_repo"].failed_info is not None
+    assert "only_release_failure_repo" in ingested.repos
+    rel_only_repo = ingested.repos["only_release_failure_repo"]
+    assert rel_only_repo.uri == "https://github.com/org/orphan-release.git"
+    assert rel_only_repo.version == "release/rolling/orphan_release_pkg/0.1.0-1"
+    assert rel_only_repo.released is False
+    assert rel_only_repo.failed_info is None
+    assert rel_only_repo.release_failures == {
+        "orphan_release_pkg": {
+            "url": "https://github.com/org/orphan-release.git",
+            "version": None,
+            "tag": "release/rolling/orphan_release_pkg/0.1.0-1",
+            "failed_at": "2026-12-11T01:02:03Z",
+            "permanent": None,
+            "error": None,
+        }
+    }
     assert ingested.release_platforms["debian"] == ["bookworm"]
 
     # Moved package preserves source repo `a_new_repo`, interfaces, repo_root README.rst filename,
-    # AND merges cross-repo release metadata/changelog from `z_old_repo`!
+    # merges cross-repo release metadata/changelog from `z_old_repo`, AND links cross-repo release_failure!
     moved = ingested.packages["moved_pkg"]
     assert moved.repo == "a_new_repo"
     assert moved.released is True
     assert moved.release_version == "3.0.0-1"
+    assert moved.release_failure is not None
+    assert moved.release_failure["url"] == "https://github.com/org/z_old_repo-release.git"
+    assert moved.release_failure["tag"] is None
+    assert moved.release_failure["permanent"] is True
     assert moved.changelog == "3.0.0\n* Initial release\n"
     assert len(moved.interfaces["msg_files"]) == 1
     assert moved.interfaces["msg_files"][0].path == "msg/Moved.msg"

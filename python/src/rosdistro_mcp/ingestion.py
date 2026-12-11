@@ -112,6 +112,7 @@ class PackageRecord:
     is_deprecated: bool
     released: bool
     release_version: str | None
+    release_failure: dict[str, Any] | None
     core_tier: str | None
     plugins: list[dict[str, str]]
     plugin_classes: list[PluginClassRecord]
@@ -178,6 +179,7 @@ class RepoRecord:
     has_readme: bool
     has_contributing: bool
     failed_info: dict[str, Any] | None
+    release_failures: dict[str, dict[str, Any]]
     browse_uri: str
     raw_uri: str | None
 
@@ -194,6 +196,7 @@ class DistroData:
     packages: dict[str, PackageRecord] = field(default_factory=dict)
     repos: dict[str, RepoRecord] = field(default_factory=dict)
     failed_repo_count: int = 0
+    release_failure_count: int = 0
     has_rosdep: bool = False
     rosdeps: dict[str, RosdepRecord] = field(default_factory=dict)
     plugin_count: int = 0
@@ -205,6 +208,29 @@ def _extract_truncation(entry: Any) -> tuple[bool, int | None, int | None]:
     if isinstance(entry, dict) and "kept_lines" in entry and "total_lines" in entry:
         return True, int(entry["kept_lines"]), int(entry["total_lines"])
     return False, None, None
+
+
+def _normalize_failed_repo(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "url": str(raw.get("url", "")),
+        "version": str(raw["version"]) if raw.get("version") is not None else None,
+        "failed_at": str(raw.get("failed_at", "")),
+        "permanent": bool(raw["permanent"]) if raw.get("permanent") is not None else None,
+        "error": str(raw["error"]) if raw.get("error") is not None else None,
+    }
+
+
+def _normalize_failed_release(raw: Any) -> dict[str, Any]:
+    return {
+        "url": str(raw.get("url", "")),
+        "version": str(raw["version"]) if raw.get("version") is not None else None,
+        "tag": str(raw["tag"]) if raw.get("tag") is not None else None,
+        "failed_at": str(raw.get("failed_at", "")),
+        "permanent": bool(raw["permanent"]) if raw.get("permanent") is not None else None,
+        "error": str(raw["error"]) if raw.get("error") is not None else None,
+    }
 
 
 def _normalize_release_platforms(raw_plats: Any) -> dict[str, list[str]]:
@@ -525,6 +551,8 @@ def ingest_distro_cache(
     repo_records: dict[str, RepoRecord] = {}
     repo_to_pkg_names: dict[str, list[str]] = {}
     failed_repo_count = 0
+    release_failure_count = 0
+    all_release_failures_by_pkg: dict[str, dict[str, Any]] = {}
 
     for repo_name in sorted(repositories.keys()):
         repo_entry = repositories[repo_name]
@@ -534,10 +562,20 @@ def ingest_distro_cache(
         r_spec = repo_entry.get("distribution") if isinstance(repo_entry.get("distribution"), dict) else None
         r_meta = repo_entry.get("metadata") if isinstance(repo_entry.get("metadata"), dict) else {}
         pkgs_entry = repo_entry.get("packages") if isinstance(repo_entry.get("packages"), dict) else {}
-        source_failure_raw = repo_entry.get("source_failure")
-        failed_info = dict(source_failure_raw) if isinstance(source_failure_raw, dict) else None
+        failed_info = _normalize_failed_repo(repo_entry.get("source_failure"))
         if failed_info is not None:
             failed_repo_count += 1
+
+        rel_failures_raw = repo_entry.get("release_failures")
+        release_failures: dict[str, dict[str, Any]] = {}
+        if isinstance(rel_failures_raw, dict):
+            for fp_name in sorted(rel_failures_raw.keys()):
+                fp_entry = rel_failures_raw[fp_name]
+                if isinstance(fp_entry, dict):
+                    norm_rf = _normalize_failed_release(fp_entry)
+                    release_failures[str(fp_name)] = norm_rf
+                    all_release_failures_by_pkg.setdefault(str(fp_name), norm_rf)
+        release_failure_count += len(release_failures)
 
         src_spec = r_spec.get("source") if (r_spec and isinstance(r_spec.get("source"), dict)) else None
         doc_spec = r_spec.get("doc") if (r_spec and isinstance(r_spec.get("doc"), dict)) else None
@@ -571,6 +609,10 @@ def ingest_distro_cache(
         elif failed_info is not None:
             uri = str(failed_info.get("url", ""))
             vcs_type = "git"
+        elif release_failures:
+            first_rf = next(iter(release_failures.values()))
+            uri = str(first_rf.get("url", ""))
+            vcs_type = "git"
         else:
             uri = ""
             vcs_type = "git"
@@ -589,6 +631,9 @@ def ingest_distro_cache(
             version = _expand_release_tag(tag_tpl, str(rel_pkgs_list[0]), release_version, "HEAD")
         elif failed_info is not None:
             version = str(failed_info.get("version") or "HEAD")
+        elif release_failures:
+            first_rf = next(iter(release_failures.values()))
+            version = str(first_rf.get("tag") or first_rf.get("version") or "HEAD")
         else:
             version = str(ref or "HEAD")
 
@@ -828,6 +873,7 @@ def ingest_distro_cache(
             has_readme=bool(r_meta.get("readme")),
             has_contributing=bool(r_meta.get("contributing")),
             failed_info=failed_info,
+            release_failures=release_failures,
             browse_uri=repo_urls.repo_browse_uri,
             raw_uri=repo_urls.repo_raw_uri,
         )
@@ -1012,6 +1058,10 @@ def ingest_distro_cache(
             is_deprecated=is_deprecated,
             released=bool(item["released"]),
             release_version=item["release_version"],
+            release_failure=(
+                repo_records[item["repo_name"]].release_failures.get(p_name)
+                or all_release_failures_by_pkg.get(p_name)
+            ),
             core_tier=None,
             plugins=plugins,
             plugin_classes=plugin_classes,
@@ -1118,6 +1168,7 @@ def ingest_distro_cache(
         packages=parsed_packages,
         repos=repo_records,
         failed_repo_count=failed_repo_count,
+        release_failure_count=release_failure_count,
         has_rosdep=has_rosdep,
         rosdeps=rosdeps,
         plugin_count=total_plugins,

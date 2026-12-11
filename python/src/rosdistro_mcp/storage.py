@@ -44,7 +44,7 @@ from rosdistro_mcp.scoring import (
 )
 from rosdistro_mcp.tokenizer import build_fts_queries, tokenize_for_index
 
-INDEX_SCHEMA_VERSION = "2"
+INDEX_SCHEMA_VERSION = "3"
 README_INDEX_MAX_CHARS = 8000
 IFACE_PKG_INDEX_MAX_CHARS = 16000
 IFACE_DEF_INDEX_MAX_CHARS = 8000
@@ -111,6 +111,7 @@ CREATE TABLE distros (
     package_count INTEGER NOT NULL,
     repo_count INTEGER NOT NULL,
     failed_repo_count INTEGER NOT NULL,
+    release_failure_count INTEGER NOT NULL,
     has_rosdep INTEGER NOT NULL,
     rosdep_key_count INTEGER NOT NULL,
     plugin_count INTEGER NOT NULL,
@@ -143,6 +144,8 @@ CREATE TABLE repos (
     has_contributing INTEGER NOT NULL,
     failed INTEGER NOT NULL,
     failed_info_json TEXT,
+    release_failure_count INTEGER NOT NULL,
+    release_failures_json TEXT NOT NULL,
     browse_uri TEXT NOT NULL,
     raw_uri TEXT,
     UNIQUE(distro, name)
@@ -174,6 +177,7 @@ CREATE TABLE packages (
     is_deprecated INTEGER NOT NULL,
     released INTEGER NOT NULL,
     release_version TEXT,
+    release_failure_json TEXT,
     core_tier TEXT,
     plugins_json TEXT NOT NULL,
     plugin_classes_json TEXT NOT NULL,
@@ -459,6 +463,7 @@ def compile_sqlite_index(
                     len(d.packages),
                     len(d.repos),
                     d.failed_repo_count,
+                    d.release_failure_count,
                     1 if d.has_rosdep else 0,
                     len(d.rosdeps),
                     d.plugin_count,
@@ -495,6 +500,8 @@ def compile_sqlite_index(
                         1 if r.has_contributing else 0,
                         1 if r.failed_info is not None else 0,
                         json.dumps(r.failed_info, separators=(",", ":")) if r.failed_info is not None else None,
+                        len(r.release_failures),
+                        json.dumps(r.release_failures, separators=(",", ":")),
                         r.browse_uri,
                         r.raw_uri,
                     )
@@ -596,6 +603,7 @@ def compile_sqlite_index(
                         1 if p.is_deprecated else 0,
                         1 if p.released else 0,
                         p.release_version,
+                        json.dumps(p.release_failure, separators=(",", ":")) if p.release_failure is not None else None,
                         p.core_tier,
                         json.dumps(p.plugins, separators=(",", ":")),
                         json.dumps(plugin_classes_serialized, separators=(",", ":")),
@@ -800,10 +808,10 @@ def compile_sqlite_index(
                 )
 
         conn.executemany(
-            "INSERT INTO distros VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", distro_rows
+            "INSERT INTO distros VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", distro_rows
         )
         conn.executemany(
-            "INSERT INTO repos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO repos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             repo_rows,
         )
         conn.executemany("INSERT INTO repo_tags VALUES (?,?)", repo_tag_rows)
@@ -812,7 +820,7 @@ def compile_sqlite_index(
             repo_fts_rows,
         )
         conn.executemany(
-            "INSERT INTO packages VALUES (" + ",".join(["?"] * 62) + ")",
+            "INSERT INTO packages VALUES (" + ",".join(["?"] * 63) + ")",
             pkg_rows,
         )
         conn.executemany("INSERT INTO package_docs VALUES (?,?,?,?)", pkg_doc_rows)
@@ -995,6 +1003,7 @@ class SQLiteQueryStore:
                     "package_count": r["package_count"],
                     "repo_count": r["repo_count"],
                     "failed_repo_count": r["failed_repo_count"],
+                    "release_failure_count": r["release_failure_count"],
                     "has_rosdep": bool(r["has_rosdep"]),
                     "rosdep_key_count": r["rosdep_key_count"],
                     "plugin_count": r["plugin_count"],
@@ -1207,6 +1216,7 @@ class SQLiteQueryStore:
             "is_deprecated": bool(r["is_deprecated"]),
             "released": bool(r["released"]),
             "release_version": r["release_version"],
+            "release_failure": json.loads(r["release_failure_json"]) if r["release_failure_json"] else None,
             "core_tier": r["core_tier"],
             "plugins": json.loads(r["plugins_json"]),
             "plugin_classes": json.loads(r["plugin_classes_json"]),
@@ -1666,7 +1676,8 @@ class SQLiteQueryStore:
 
         select_cols = (
             "r.name, r.uri, r.vcs_type, r.version, r.ref, r.released, r.status, r.stars, "
-            "r.tags_json, r.description, r.last_commit_time, r.packages_count, r.packages_json, r.failed"
+            "r.tags_json, r.description, r.last_commit_time, r.packages_count, r.packages_json, "
+            "r.failed, r.release_failure_count"
         )
 
         and_q, or_q = build_fts_queries(query)
@@ -1720,6 +1731,7 @@ class SQLiteQueryStore:
                 "packages_count": r["packages_count"],
                 "packages": json.loads(r["packages_json"]),
                 "failed": bool(r["failed"]),
+                "release_failure_count": r["release_failure_count"],
                 "score": score,
             }
             for score, _name, r in page_rows
@@ -1783,6 +1795,7 @@ class SQLiteQueryStore:
             "has_readme": bool(r["has_readme"]),
             "has_contributing": bool(r["has_contributing"]),
             "failed_info": json.loads(r["failed_info_json"]) if r["failed_info_json"] else None,
+            "release_failures": json.loads(r["release_failures_json"]),
             "links": {
                 "browse_uri": r["browse_uri"],
                 "raw_uri": r["raw_uri"],
