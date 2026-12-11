@@ -479,7 +479,7 @@ impl ResolvedCliConfig {
         hasher.update(b"distros:");
         hasher.update(normalize_distros_key(self.distros.as_deref()).as_bytes());
         hasher.update(b"\n");
-        let digest = hex::encode(hasher.finalize());
+        let digest = crate::schema::hex_encode(&hasher.finalize());
         digest[..16].to_string()
     }
 }

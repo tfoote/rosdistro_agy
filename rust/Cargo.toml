@@ -21,7 +21,6 @@ axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-hex = "0.4"
 jsonschema = { version = "0.64", default-features = false }
 postcard = { version = "1.2", features = ["use-std"] }
 quick-xml = "0.42"

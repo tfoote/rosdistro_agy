@@ -1,9 +1,19 @@
+use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use jsonschema::{Draft, Validator};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+/// Encode raw bytes as lowercase hexadecimal without an external crate.
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
 
 /// Embedded canonical Draft 2020-12 JSON Schema copied verbatim from `shared/rosdistro_cache_3.schema.json`.
 pub const EMBEDDED_SCHEMA_JSON: &str = include_str!("../schemas/rosdistro_cache_3.schema.json");
@@ -28,7 +38,7 @@ impl CacheSchemaValidator {
             ),
         };
 
-        let schema_sha256 = hex::encode(Sha256::digest(raw.as_bytes()));
+        let schema_sha256 = hex_encode(&Sha256::digest(raw.as_bytes()));
         let schema_val: Value = serde_json::from_str(&raw)
             .with_context(|| format!("failed to parse JSON schema from {source_label}"))?;
 
