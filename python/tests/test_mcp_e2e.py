@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
-import httpx
 from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError
 import pytest
 
@@ -149,18 +149,47 @@ async def test_mcp_surface_13_tools_7_resources_3_prompts(app_state: AppState) -
     assert "Warehouse navigation" in p3.messages[0].content.text and "get_interface_details" in p3.messages[0].content.text
 
 
+async def _asgi_get_json(app: Any, path: str) -> tuple[int, dict[str, Any]]:
+    status_code = 0
+    chunks: list[bytes] = []
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": [(b"host", b"127.0.0.1")],
+        "server": ("127.0.0.1", 80),
+        "client": ("127.0.0.1", 0),
+    }
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        nonlocal status_code
+        if message["type"] == "http.response.start":
+            status_code = message["status"]
+        elif message["type"] == "http.response.body":
+            chunks.append(message.get("body", b""))
+
+    await app(scope, receive, send)
+    return status_code, json.loads(b"".join(chunks).decode("utf-8"))
+
+
 async def test_http_ops_routes_healthz_and_readyz(app_state: AppState) -> None:
     app = create_starlette_app(app_state)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
-        hz = await client.get("/healthz")
-        assert hz.status_code == 200
-        assert hz.json() == {"status": "ok"}
+    hz_status, hz_body = await _asgi_get_json(app, "/healthz")
+    assert hz_status == 200
+    assert hz_body == {"status": "ok"}
 
-        rz = await client.get("/readyz")
-        assert rz.status_code == 200
-        body = rz.json()
-        assert body["status"] == "ready"
-        assert body["distros"] == ["humble", "iron", "jazzy", "noetic", "rolling"]
-        assert body["snapshot_generation"] == 1
-        assert body["last_refresh_status"] == "ok"
-        assert body["last_refresh_error"] is None
+    rz_status, body = await _asgi_get_json(app, "/readyz")
+    assert rz_status == 200
+    assert body["status"] == "ready"
+    assert body["distros"] == ["humble", "iron", "jazzy", "noetic", "rolling"]
+    assert body["snapshot_generation"] == 1
+    assert body["last_refresh_status"] == "ok"
+    assert body["last_refresh_error"] is None

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import gzip
 import hashlib
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from rosdistro_mcp.config import (
     ACTIVE_ROS2_STATUSES,
@@ -26,7 +29,6 @@ from rosdistro_mcp.validation import (
 )
 
 if TYPE_CHECKING:
-    import httpx
     from rosdistro_mcp.ingestion import DistroData
 
 logger = logging.getLogger(__name__)
@@ -235,8 +237,8 @@ def _parse_index_targets(
         )
         path_lower = urlsplit(resolved).path.lower()
         is_http = _is_http_url(resolved)
-        # For HTTP URLs, auto-detect gzip by magic bytes (`None`) so transparent
-        # CDN/server `Content-Encoding: gzip` auto-decompression by httpx works cleanly.
+        # For HTTP URLs, auto-detect gzip by magic bytes (`None`) so both raw `.json.gz`
+        # payloads and CDN/server `Content-Encoding: gzip` responses work cleanly.
         is_gzip_hint: bool | None = (
             None
             if is_http
@@ -258,29 +260,6 @@ def _parse_index_targets(
     return targets
 
 
-class _LazyHttpClient:
-    """Defer importing and instantiating `httpx.Client` until an HTTP URL is actually fetched."""
-
-    def __init__(self, timeout: float) -> None:
-        self._timeout = timeout
-        self._client: httpx.Client | None = None
-
-    def get_client(self) -> httpx.Client:
-        if self._client is None:
-            import httpx
-
-            self._client = httpx.Client(timeout=self._timeout)
-        return self._client
-
-    def __enter__(self) -> _LazyHttpClient:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        if self._client is not None:
-            self._client.close()
-            self._client = None
-
-
 class CacheSourceLoader:
     """Transactional cache source loader with ETag/Last-Modified and mtime/SHA-256 change detection."""
 
@@ -300,44 +279,60 @@ class CacheSourceLoader:
 
     def _fetch_http(
         self,
-        http_pool: _LazyHttpClient,
         url: str,
         *,
         etag: str | None = None,
         last_modified: str | None = None,
     ) -> tuple[bool, bytes | None, str | None, str | None]:
         """Return (not_modified, content_bytes, new_etag, new_last_modified)."""
-        import httpx
-
-        headers: dict[str, str] = {}
+        headers: dict[str, str] = {"User-Agent": "rosdistro-mcp/0.1.0"}
         if etag:
             headers["If-None-Match"] = etag
         if last_modified:
             headers["If-Modified-Since"] = last_modified
+        req = Request(url, headers=headers)
         try:
-            resp = http_pool.get_client().get(url, headers=headers, follow_redirects=True)
-        except httpx.HTTPError as exc:
+            with urlopen(req, timeout=self.http_timeout) as resp:
+                status_code = getattr(resp, "status", 200)
+                resp_headers = resp.headers
+                content = resp.read()
+        except HTTPError as exc:
+            err_headers = exc.headers
+            exc.close()
+            if exc.code == 304:
+                return (
+                    True,
+                    None,
+                    (err_headers.get("ETag") if err_headers else None) or etag,
+                    (err_headers.get("Last-Modified") if err_headers else None) or last_modified,
+                )
+            raise CacheValidationError(
+                f"HTTP {exc.code} fetching {url}", source=url
+            ) from exc
+        except (URLError, OSError) as exc:
             raise CacheValidationError(f"HTTP fetch failed: {exc}", source=url) from exc
 
-        if resp.status_code == 304:
-            return True, None, resp.headers.get("ETag") or etag, resp.headers.get("Last-Modified") or last_modified
-        if resp.status_code != 200:
+        if status_code != 200:
             raise CacheValidationError(
-                f"HTTP {resp.status_code} fetching {url}", source=url
+                f"HTTP {status_code} fetching {url}", source=url
             )
-        return False, resp.content, resp.headers.get("ETag"), resp.headers.get("Last-Modified")
+        # Decompress transport-level Content-Encoding: gzip when present (matching HTTP client behavior)
+        if resp_headers.get("Content-Encoding", "").strip().lower() == "gzip" and content.startswith(b"\x1f\x8b"):
+            try:
+                content = gzip.decompress(content)
+            except OSError as exc:
+                raise CacheValidationError(f"Gzip Content-Encoding decode failed: {exc}", source=url) from exc
+        return False, content, resp_headers.get("ETag"), resp_headers.get("Last-Modified")
 
     def _load_index(
         self,
         index_url: str,
-        http_pool: _LazyHttpClient,
         *,
         force: bool,
     ) -> tuple[dict[str, Any], IndexCacheState]:
         prev = self._index_state
         if _is_http_url(index_url):
             not_mod, content, new_etag, new_lm = self._fetch_http(
-                http_pool,
                 index_url,
                 etag=None if force else prev.etag,
                 last_modified=None if force else prev.last_modified,
@@ -387,117 +382,115 @@ class CacheSourceLoader:
         staged_index_state = self._index_state
         staged_entries: dict[str, CachedEntry] = {}
 
-        with _LazyHttpClient(timeout=self.http_timeout) as client:
-            if self.config.index_url is not None or (
-                self.config.cache_dir is None and self.config.effective_index_url is not None
-            ):
-                index_url = self.config.effective_index_url
-                assert index_url is not None
-                parsed_index, staged_index_state = self._load_index(index_url, client, force=force)
-                targets = _parse_index_targets(index_url, parsed_index, self.config)
-            elif self.config.cache_dir is not None:
-                targets = _discover_cache_dir_targets(self.config)
-            else:
-                raise CacheValidationError("No cache source configured (--cache-dir or --index-url)")
+        if self.config.index_url is not None or (
+            self.config.cache_dir is None and self.config.effective_index_url is not None
+        ):
+            index_url = self.config.effective_index_url
+            assert index_url is not None
+            parsed_index, staged_index_state = self._load_index(index_url, force=force)
+            targets = _parse_index_targets(index_url, parsed_index, self.config)
+        elif self.config.cache_dir is not None:
+            targets = _discover_cache_dir_targets(self.config)
+        else:
+            raise CacheValidationError("No cache source configured (--cache-dir or --index-url)")
 
-            target_distro_set = frozenset(t.distro for t in targets)
-            any_changed = force or (target_distro_set != self._loaded_distro_set)
+        target_distro_set = frozenset(t.distro for t in targets)
+        any_changed = force or (target_distro_set != self._loaded_distro_set)
 
-            for target in targets:
-                prev = self._entries.get(target.distro)
-                if target.is_http:
-                    not_mod, raw_bytes, new_etag, new_lm = self._fetch_http(
-                        client,
-                        target.location,
-                        etag=None if force or prev is None else prev.etag,
-                        last_modified=None if force or prev is None else prev.last_modified,
+        for target in targets:
+            prev = self._entries.get(target.distro)
+            if target.is_http:
+                not_mod, raw_bytes, new_etag, new_lm = self._fetch_http(
+                    target.location,
+                    etag=None if force or prev is None else prev.etag,
+                    last_modified=None if force or prev is None else prev.last_modified,
+                )
+                if not_mod and prev is not None and prev.distro_data is not None:
+                    staged_entries[target.distro] = CachedEntry(
+                        sha256=prev.sha256,
+                        etag=new_etag,
+                        last_modified=new_lm,
+                        distro_data=prev.distro_data,
                     )
-                    if not_mod and prev is not None and prev.distro_data is not None:
-                        staged_entries[target.distro] = CachedEntry(
-                            sha256=prev.sha256,
-                            etag=new_etag,
-                            last_modified=new_lm,
-                            distro_data=prev.distro_data,
-                        )
-                        continue
+                    continue
 
-                    assert raw_bytes is not None
-                    digest = hashlib.sha256(raw_bytes).hexdigest()
-                    if not force and prev is not None and prev.sha256 == digest and prev.distro_data is not None:
-                        staged_entries[target.distro] = CachedEntry(
-                            sha256=digest,
-                            etag=new_etag,
-                            last_modified=new_lm,
-                            distro_data=prev.distro_data,
-                        )
-                        continue
-
-                    cache_dict = load_and_validate_cache_bytes(
-                        raw_bytes,
-                        self.validator,
-                        source_label=f"{target.distro} ({target.location})",
-                        is_gzip=target.is_gzip_hint,
-                    )
-                    distro_data = ingest_distro_cache(
-                        target.distro, cache_dict, meta=target.meta
-                    )
+                assert raw_bytes is not None
+                digest = hashlib.sha256(raw_bytes).hexdigest()
+                if not force and prev is not None and prev.sha256 == digest and prev.distro_data is not None:
                     staged_entries[target.distro] = CachedEntry(
                         sha256=digest,
                         etag=new_etag,
                         last_modified=new_lm,
-                        distro_data=distro_data,
+                        distro_data=prev.distro_data,
                     )
-                    any_changed = True
-                else:
-                    local_path = _local_path_from_location(target.location)
-                    if not local_path.is_file():
-                        raise CacheValidationError(
-                            f"Cache file does not exist: {local_path}",
-                            source=f"{target.distro} ({local_path})",
-                        )
-                    st = local_path.stat()
-                    if (
-                        not force
-                        and prev is not None
-                        and prev.distro_data is not None
-                        and prev.mtime_ns == st.st_mtime_ns
-                        and prev.file_size == st.st_size
-                    ):
-                        staged_entries[target.distro] = prev
-                        continue
+                    continue
 
-                    raw_bytes = local_path.read_bytes()
-                    digest = hashlib.sha256(raw_bytes).hexdigest()
-                    if (
-                        not force
-                        and prev is not None
-                        and prev.distro_data is not None
-                        and prev.sha256 == digest
-                    ):
-                        staged_entries[target.distro] = CachedEntry(
-                            sha256=digest,
-                            mtime_ns=st.st_mtime_ns,
-                            file_size=st.st_size,
-                            distro_data=prev.distro_data,
-                        )
-                        continue
+                cache_dict = load_and_validate_cache_bytes(
+                    raw_bytes,
+                    self.validator,
+                    source_label=f"{target.distro} ({target.location})",
+                    is_gzip=target.is_gzip_hint,
+                )
+                distro_data = ingest_distro_cache(
+                    target.distro, cache_dict, meta=target.meta
+                )
+                staged_entries[target.distro] = CachedEntry(
+                    sha256=digest,
+                    etag=new_etag,
+                    last_modified=new_lm,
+                    distro_data=distro_data,
+                )
+                any_changed = True
+            else:
+                local_path = _local_path_from_location(target.location)
+                if not local_path.is_file():
+                    raise CacheValidationError(
+                        f"Cache file does not exist: {local_path}",
+                        source=f"{target.distro} ({local_path})",
+                    )
+                st = local_path.stat()
+                if (
+                    not force
+                    and prev is not None
+                    and prev.distro_data is not None
+                    and prev.mtime_ns == st.st_mtime_ns
+                    and prev.file_size == st.st_size
+                ):
+                    staged_entries[target.distro] = prev
+                    continue
 
-                    cache_dict = load_and_validate_cache_bytes(
-                        raw_bytes,
-                        self.validator,
-                        source_label=f"{target.distro} ({local_path})",
-                        is_gzip=target.is_gzip_hint,
-                    )
-                    distro_data = ingest_distro_cache(
-                        target.distro, cache_dict, meta=target.meta
-                    )
+                raw_bytes = local_path.read_bytes()
+                digest = hashlib.sha256(raw_bytes).hexdigest()
+                if (
+                    not force
+                    and prev is not None
+                    and prev.distro_data is not None
+                    and prev.sha256 == digest
+                ):
                     staged_entries[target.distro] = CachedEntry(
                         sha256=digest,
                         mtime_ns=st.st_mtime_ns,
                         file_size=st.st_size,
-                        distro_data=distro_data,
+                        distro_data=prev.distro_data,
                     )
-                    any_changed = True
+                    continue
+
+                cache_dict = load_and_validate_cache_bytes(
+                    raw_bytes,
+                    self.validator,
+                    source_label=f"{target.distro} ({local_path})",
+                    is_gzip=target.is_gzip_hint,
+                )
+                distro_data = ingest_distro_cache(
+                    target.distro, cache_dict, meta=target.meta
+                )
+                staged_entries[target.distro] = CachedEntry(
+                    sha256=digest,
+                    mtime_ns=st.st_mtime_ns,
+                    file_size=st.st_size,
+                    distro_data=distro_data,
+                )
+                any_changed = True
 
         # Commit staged metadata ONLY after every distro succeeded validation
         self._index_state = staged_index_state
@@ -532,38 +525,37 @@ class CacheSourceLoader:
                 validated.append(str(p))
             return validated
 
-        with _LazyHttpClient(timeout=self.http_timeout) as client:
-            if self.config.index_url is not None or (
-                self.config.cache_dir is None and self.config.effective_index_url is not None
-            ):
-                index_url = self.config.effective_index_url
-                assert index_url is not None
-                parsed_index, _ = self._load_index(index_url, client, force=True)
-                targets = _parse_index_targets(index_url, parsed_index, self.config)
-            elif self.config.cache_dir is not None:
-                targets = _discover_cache_dir_targets(self.config)
-            else:
-                raise CacheValidationError(
-                    "Provide positional cache files, --cache-dir, or --index-url with --validate-only"
-                )
+        if self.config.index_url is not None or (
+            self.config.cache_dir is None and self.config.effective_index_url is not None
+        ):
+            index_url = self.config.effective_index_url
+            assert index_url is not None
+            parsed_index, _ = self._load_index(index_url, force=True)
+            targets = _parse_index_targets(index_url, parsed_index, self.config)
+        elif self.config.cache_dir is not None:
+            targets = _discover_cache_dir_targets(self.config)
+        else:
+            raise CacheValidationError(
+                "Provide positional cache files, --cache-dir, or --index-url with --validate-only"
+            )
 
-            for target in targets:
-                if target.is_http:
-                    _, raw_bytes, _, _ = self._fetch_http(client, target.location)
-                    assert raw_bytes is not None
-                else:
-                    local_path = _local_path_from_location(target.location)
-                    if not local_path.is_file():
-                        raise CacheValidationError(
-                            f"Cache file does not exist: {local_path}",
-                            source=f"{target.distro} ({local_path})",
-                        )
-                    raw_bytes = local_path.read_bytes()
-                load_and_validate_cache_bytes(
-                    raw_bytes,
-                    self.validator,
-                    source_label=f"{target.distro} ({target.location})",
-                    is_gzip=target.is_gzip_hint,
-                )
-                validated.append(f"{target.distro}: {target.location}")
+        for target in targets:
+            if target.is_http:
+                _, raw_bytes, _, _ = self._fetch_http(target.location)
+                assert raw_bytes is not None
+            else:
+                local_path = _local_path_from_location(target.location)
+                if not local_path.is_file():
+                    raise CacheValidationError(
+                        f"Cache file does not exist: {local_path}",
+                        source=f"{target.distro} ({local_path})",
+                    )
+                raw_bytes = local_path.read_bytes()
+            load_and_validate_cache_bytes(
+                raw_bytes,
+                self.validator,
+                source_label=f"{target.distro} ({target.location})",
+                is_gzip=target.is_gzip_hint,
+            )
+            validated.append(f"{target.distro}: {target.location}")
         return validated

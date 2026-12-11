@@ -153,7 +153,7 @@ def test_http_etag_polling_reload_and_recovery(fixtures_dir: Path) -> None:
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("ETag", etag)
-            # Simulate a CDN/server that adds Content-Encoding: gzip on .json.gz (httpx auto-decompresses!)
+            # Simulate a CDN/server that adds Content-Encoding: gzip on .json.gz
             if name == "jazzy-extended-cache.json.gz":
                 self.send_header("Content-Encoding", "gzip")
             self.end_headers()
