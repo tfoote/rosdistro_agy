@@ -124,12 +124,12 @@ class ServerConfig:
             h.update(self.effective_index_url.encode("utf-8"))
             h.update(b"\n")
             if self.cache_dir is not None:
-                canon = self.cache_dir.resolve() if self.cache_dir.exists() else self.cache_dir
+                canon = self.cache_dir.resolve()
                 h.update(b"cache_overlay:")
                 h.update(str(canon).encode("utf-8"))
                 h.update(b"\n")
         elif self.cache_dir is not None:
-            canon = self.cache_dir.resolve() if self.cache_dir.exists() else self.cache_dir
+            canon = self.cache_dir.resolve()
             h.update(b"cache_dir:")
             h.update(str(canon).encode("utf-8"))
             h.update(b"\n")

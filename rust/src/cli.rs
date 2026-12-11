@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
@@ -179,11 +180,60 @@ fn sanitize_optional_str(raw: &str) -> Option<String> {
 
 fn resolve_config_path(base_dir: &Path, raw: &str) -> PathBuf {
     let p = PathBuf::from(raw);
-    if p.is_absolute() {
-        p
-    } else {
-        base_dir.join(p)
+    if p.is_absolute() { p } else { base_dir.join(p) }
+}
+
+/// Canonicalize `path`, falling back to canonicalizing the deepest existing ancestor and
+/// re-appending any non-existent trailing components. This keeps `--data-dir` fingerprints
+/// stable on macOS (`/var` -> `/private/var`) and Windows (8.3 short paths & `\\?\` prefixes)
+/// even when the leaf `cache_dir` is deleted or offline during cached boot.
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
     }
+
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+
+    let mut normalized = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                ) {
+                    normalized.pop();
+                } else {
+                    normalized.push(comp);
+                }
+            }
+            _ => normalized.push(comp),
+        }
+    }
+
+    let mut ancestor = normalized.clone();
+    let mut tail: Vec<OsString> = Vec::new();
+    while let Some(name) = ancestor.file_name().map(OsString::from) {
+        if !ancestor.pop() {
+            break;
+        }
+        tail.push(name);
+        if let Ok(mut resolved) = std::fs::canonicalize(&ancestor) {
+            for part in tail.into_iter().rev() {
+                resolved.push(part);
+            }
+            return resolved;
+        }
+    }
+
+    normalized
 }
 
 fn normalize_distros_key(distros: Option<&str>) -> String {
@@ -479,13 +529,13 @@ impl ResolvedCliConfig {
             hasher.update(url.as_bytes());
             hasher.update(b"\n");
             if let Some(ref cd) = self.cache_dir {
-                let canon = std::fs::canonicalize(cd).unwrap_or_else(|_| cd.clone());
+                let canon = canonicalize_best_effort(cd);
                 hasher.update(b"cache_overlay:");
                 hasher.update(canon.to_string_lossy().as_bytes());
                 hasher.update(b"\n");
             }
         } else if let Some(ref cd) = self.cache_dir {
-            let canon = std::fs::canonicalize(cd).unwrap_or_else(|_| cd.clone());
+            let canon = canonicalize_best_effort(cd);
             hasher.update(b"cache_dir:");
             hasher.update(canon.to_string_lossy().as_bytes());
             hasher.update(b"\n");
