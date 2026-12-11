@@ -52,10 +52,10 @@ This log records the non-obvious engineering decisions in the Rust implementatio
 
 ---
 
-### DEC-RS-007: Prebuilt Directory Layout Format V3 (`manifest.json` + `postcard`+`gzip` + Mmap Tantivy)
-- **Choice**: Store `--prebuild` output (`PREBUILT_FORMAT_VERSION = 3`) as a directory containing `manifest.json` (format version, schema SHA-256, timestamp, distros), `snapshot.postcard.gz` (`postcard 1.2` binary serialization compressed with `flate2` `zlib-rs` gzip), and `tantivy/<distro>/{packages,interfaces,repos,plugins,rosdeps}` (`MmapDirectory`). Keep `CatalogSnapshot` 100% strictly typed (no `serde_json::Value` inside) so `postcard` round-trips cleanly and compactly.
+### DEC-RS-007: Prebuilt Directory Layout Format V4 (`manifest.json` + `postcard`+`gzip` + Mmap Tantivy)
+- **Choice**: Store `--prebuild` output (`PREBUILT_FORMAT_VERSION = 4`) as a directory containing `manifest.json` (format version, schema SHA-256, timestamp, distros), `snapshot.postcard.gz` (`postcard 1.2` binary serialization compressed with `flate2` `zlib-rs` gzip), and `tantivy/<distro>/{packages,interfaces,repos,plugins,rosdeps}` (`MmapDirectory`). Keep `CatalogSnapshot` 100% strictly typed (no `serde_json::Value` inside) so `postcard` round-trips cleanly and compactly.
 - **Alternatives Considered**: Retaining `zstd` (`snapshot.postcard.zst`) solely for prebuilt snapshots; single JSON/CBOR file + rebuild Tantivy on startup; `rkyv` zero-copy archives; SQLite file.
-- **Rationale**: Switching from `zstd` to `flate2` (`zlib-rs`) eliminates the `zstd` / `zstd-safe` / `zstd-sys` C dependency tree completely while reusing the same `flate2` crate already required for `.json.gz` cache decoding. Bumping `PREBUILT_FORMAT_VERSION` from `2` to `3` guarantees clean rejection of stale Format V1/V2 prebuilt directories, while `MmapDirectory` maps Tantivy segments directly into memory with zero re-indexing.
+- **Rationale**: Switching from `zstd` to `flate2` (`zlib-rs`) eliminates the `zstd` / `zstd-safe` / `zstd-sys` C dependency tree completely while reusing the same `flate2` crate already required for `.json.gz` cache decoding. Bumping `PREBUILT_FORMAT_VERSION` from `3` to `4` (for `FailedReleaseInfo` / `release_failures` / `release_failure_count` added in `rosdistro#223`) guarantees clean rejection of stale Format V1/V2/V3 prebuilt directories, while `MmapDirectory` maps Tantivy segments directly into memory with zero re-indexing.
 - **Impact / Reversibility**: Isolated in `src/prebuilt.rs`.
 
 ---
@@ -77,7 +77,7 @@ This log records the non-obvious engineering decisions in the Rust implementatio
 ---
 
 ### DEC-RS-010: Strict Colocated Shape A Ingestion (No Legacy Shims)
-- **Choice**: Ingest `repositories.<repo>.{distribution, metadata, packages, source_failure}` directly per `rosdistro#221`, pre-scanning for cross-repo moved/split packages (source repo owns canonical package record while merging release fallback `package.xml`, `README.md`, `CHANGELOG.rst`). Require non-empty top-level `generated_at` for `last_updated`, read `ignored`/`rosindex_ignore` without legacy underscore prefixes, read interface path lists strictly from `source`, and prefer `metadata.readme_filename`/`metadata.contributing_filename` before falling back to RST heuristics.
+- **Choice**: Ingest `repositories.<repo>.{distribution, metadata, packages, source_failure, release_failures}` directly per `rosdistro#221`/`#223`, pre-scanning for cross-repo moved/split packages (source repo owns canonical package record while merging release fallback `package.xml`, `README.md`, `CHANGELOG.rst` and propagating cross-repo `release_failure`). Require non-empty top-level `generated_at` for `last_updated`, read `ignored`/`rosindex_ignore` without legacy underscore prefixes, read interface path lists strictly from `source`, synthesize VCS fields for `source_failure`-only and `release_failures`-only repos, and prefer `metadata.readme_filename`/`metadata.contributing_filename` before falling back to RST heuristics.
 - **Alternatives Considered**: Retaining split-schema ingestion, `_ignored`/`_rosindex_ignore`, `generated_at` fallback scans, or release-side interface path fallbacks.
 - **Rationale**: Eliminates dead pre-`#221` compatibility shims and enforces strict alignment with `shared/rosdistro_cache_3.schema.json`.
 - **Impact / Reversibility**: Contained inside `build_distro_catalog` (`src/ingest.rs`).
