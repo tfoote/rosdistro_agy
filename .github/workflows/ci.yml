@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install NASM (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Strict zero-warning check
+        shell: bash
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo check --manifest-path rust/Cargo.toml --all-targets --locked
+
+      - name: Run Rust test suite
+        shell: bash
+        run: cargo test --manifest-path rust/Cargo.toml --all-targets --locked
+
+  python:
+    name: Python (${{ matrix.python-version }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: python/pyproject.toml
+
+      - name: Install Python server & dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "python[dev]"
+
+      - name: Run pytest suite
+        run: pytest -v python/tests
+
+  conformance-and-plugin:
+    name: Black-Box Conformance & Antigravity Plugin E2E
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build Rust release binary
+        run: cargo build --release --manifest-path rust/Cargo.toml --locked
+
+      - name: Install Python server & conformance dependencies
+        run: |
+          python -m venv python/.venv
+          python/.venv/bin/pip install --upgrade pip
+          python/.venv/bin/pip install -e "python[dev]"
+
+      - name: Run 5-suite conformance harness against Rust
+        run: |
+          python/.venv/bin/python shared/conformance/run_conformance.py \
+            --server-cmd rust/target/release/rosdistro-mcp
+
+      - name: Run 5-suite conformance harness against Python
+        run: |
+          python/.venv/bin/python shared/conformance/run_conformance.py \
+            --server-cmd python/.venv/bin/rosdistro-mcp
+
+      - name: Run Antigravity plugin E2E integration test
+        run: node shared/conformance/test_plugin_integration.mjs
+
+  docker:
+    name: Docker Build (${{ matrix.impl }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        impl: [rust, python]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build ${{ matrix.impl }} container image
+        run: docker build -t "rosdistro-mcp-${{ matrix.impl }}:ci" "./${{ matrix.impl }}"

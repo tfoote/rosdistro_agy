@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 from importlib import resources
 import json
 from pathlib import Path
@@ -67,13 +68,17 @@ def _unwrap_schema_error(error: ValidationError) -> ValidationError:
     return cur
 
 
+def load_schema_text(schema_path: Path | None = None) -> str:
+    """Read raw JSON Schema text from custom path or bundled package schema."""
+    if schema_path is not None:
+        return schema_path.read_text(encoding="utf-8")
+    schema_res = resources.files("rosdistro_mcp.schemas").joinpath("rosdistro_cache_3.schema.json")
+    return schema_res.read_text(encoding="utf-8")
+
+
 def load_schema_dict(schema_path: Path | None = None) -> dict[str, Any]:
     """Load JSON Schema dict from custom path or bundled package schema."""
-    if schema_path is not None:
-        raw = schema_path.read_text(encoding="utf-8")
-    else:
-        schema_res = resources.files("rosdistro_mcp.schemas").joinpath("rosdistro_cache_3.schema.json")
-        raw = schema_res.read_text(encoding="utf-8")
+    raw = load_schema_text(schema_path)
     schema = json.loads(raw)
     if not isinstance(schema, dict):
         raise ValueError("Schema root must be a JSON object")
@@ -138,7 +143,13 @@ class SchemaValidator:
 
     def __init__(self, schema_path: Path | None = None) -> None:
         self.schema_path = schema_path
-        self.schema = load_schema_dict(schema_path)
+        raw = load_schema_text(schema_path)
+        self.schema_sha256 = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        schema = json.loads(raw)
+        if not isinstance(schema, dict):
+            raise ValueError("Schema root must be a JSON object")
+        Draft202012Validator.check_schema(schema)
+        self.schema = schema
         optimized_schema = _optimize_disjoint_nullable_oneof(self.schema)
         self._validator = Draft202012Validator(optimized_schema)
 

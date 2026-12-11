@@ -15,13 +15,16 @@ Both binaries (`rosdistro-mcp` in Python and `rosdistro-mcp` in Rust) MUST expos
 | `--transport` | `http` \| `stdio` | `http` | Transport mode (`http` = stateless Streamable HTTP + ops routes; `stdio` = JSON-RPC over stdin/stdout). |
 | `--host` | string | `127.0.0.1` | Bind address for `--transport http`. |
 | `--port` | integer | `8000` | Bind port for `--transport http`. |
-| `--cache-dir` | path (optional) | `None` | Local directory containing `<distro>-extended-cache.json` and/or `<distro>-extended-cache.json.gz` files. |
-| `--index-url` | string (optional) | `None` | `http://`, `https://`, `file://`, or local filesystem path to `index-v4.yaml` (or v2/v3 index). If neither `--cache-dir`, `--index-url`, nor `--prebuilt-path` is given, default to `https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml`. |
-| `--distros` | CSV or `all` (optional) | `None` | Comma-separated distro names (e.g. `humble,jazzy,rolling`) or `all`. See §1.2 for default selection rules. |
-| `--refresh-interval` | integer (seconds) | `900` | Background polling interval in seconds. `0` disables background refresh. |
+| `--cache-dir` | path (optional) | `None` | Local directory containing `<distro>-extended-cache.json` and/or `<distro>-extended-cache.json.gz` files (env: `ROSDISTRO_MCP_CACHE_DIR`). |
+| `--index-url` | string (optional) | `None` | `http://`, `https://`, `file://`, or local filesystem path to `index-v4.yaml` (or v2/v3 index; env: `ROSDISTRO_INDEX_URL`). If neither `--cache-dir`, `--index-url`, nor `--prebuilt-path` is given, default to `https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml`. |
+| `--distros` | CSV or `all` (optional) | `None` | Comma-separated distro names (e.g. `humble,jazzy,rolling`) or `all` (env: `ROSDISTRO_MCP_DISTROS`). See §1.2 for default selection rules. |
+| `--refresh-interval` | integer (seconds) | `900` | Background polling interval in seconds. `0` disables background refresh (env: `ROSDISTRO_MCP_REFRESH_INTERVAL`). |
 | `--schema-path` | path (optional) | bundled `rosdistro_cache_3.schema.json` | Override path to JSON Schema Draft 2020-12 file used for strict cache validation. |
-| `--prebuilt-path` | path (optional) | `None` | Path to prebuilt index artifact (file or directory depending on implementation). When passed without `--prebuild`, load immediately on startup; when passed with `--prebuild`, write the prebuilt artifact here. |
-| `--prebuild` | boolean flag | `false` | Ingest, strictly validate, compile prebuilt artifact to `--prebuilt-path` (default `./prebuilt` if `--prebuilt-path` omitted), and exit `0` (or non-zero on error) without starting the server. |
+| `--prebuilt-path` | path (optional) | `None` | Path to prebuilt index artifact (file or directory depending on implementation; env: `ROSDISTRO_MCP_PREBUILT_PATH`). When passed without `--prebuild`, load immediately on startup; when passed with `--prebuild`, write the prebuilt artifact here. |
+| `--data-dir` | path (optional) | `None` | Persistent data directory for auto-prebuilt indexes isolated per source/distro/schema fingerprint (`<data-dir>/prebuilt/<fingerprint>/`) and optional `<data-dir>/config.json` (env: `ROSDISTRO_MCP_DATA_DIR`). Designed for local agent plugins (`${PLUGIN_DATA}`). |
+| `--config-file` | path (optional) | `None` | Optional JSON configuration file supporting flat settings (`index_url`, `cache_dir`, `distros`, `refresh_interval`, `prebuilt_path`, `schema_path`) and named `profiles` with `active_profile` (env: `ROSDISTRO_MCP_CONFIG`). Precedence: CLI > env > config file > defaults. |
+| `--profile` | string (optional) | `None` | Named profile inside `config.json` to activate (env: `ROSDISTRO_MCP_PROFILE`). |
+| `--prebuild` | boolean flag | `false` | Ingest, strictly validate, compile prebuilt artifact to `--prebuilt-path` (or `<data-dir>/prebuilt/<fingerprint>/` if `--data-dir` is given without `--prebuilt-path`, else `./prebuilt`), and exit `0` (or non-zero on error) without starting the server. |
 | `--validate-only` | boolean flag | `false` | Validate all resolved cache files strictly against `--schema-path` and exit `0` if valid, or non-zero with format/JSONPath error details on `stderr` if invalid. Accepts optional positional `[CACHE_FILES...]` OR discovers caches via `--cache-dir` / `--index-url`. |
 
 ### 1.1 Stdout Hygiene (`--transport stdio`)

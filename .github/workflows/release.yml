@@ -1,0 +1,559 @@
+name: Release Prebuilt Binaries & Antigravity Plugin
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build artifacts for (defaults to v<Cargo.toml version>)"
+        required: false
+        type: string
+      publish_release:
+        description: "Publish a GitHub Release with the built artifacts"
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: "Mark the GitHub Release as a prerelease"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and validate tag/version alignment
+        id: meta
+        shell: python3 {0}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          import json
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          cargo = tomllib.loads(Path("rust/Cargo.toml").read_text(encoding="utf-8"))
+          cargo_version = cargo["package"]["version"]
+          plugin = json.loads(Path("plugin/plugin.json").read_text(encoding="utf-8"))
+          plugin_version = plugin["version"]
+
+          if cargo_version != plugin_version:
+              raise SystemExit(
+                  f"Version mismatch: rust/Cargo.toml ({cargo_version}) != plugin/plugin.json ({plugin_version})"
+              )
+
+          event = os.environ["EVENT_NAME"]
+          if event == "push":
+              tag = os.environ["REF_NAME"]
+              should_publish = "true"
+              is_prerelease = "true" if "-" in tag.lstrip("v") else "false"
+          else:
+              tag = (os.environ.get("INPUT_TAG") or "").strip() or f"v{cargo_version}"
+              should_publish = "true" if os.environ.get("INPUT_PUBLISH") == "true" else "false"
+              is_prerelease = (
+                  "true"
+                  if os.environ.get("INPUT_PRERELEASE") == "true" or "-" in tag.lstrip("v")
+                  else "false"
+              )
+
+          if not re.fullmatch(r"v[0-9A-Za-z][0-9A-Za-z._+-]*", tag):
+              raise SystemExit(f"Invalid release tag '{tag}': expected format like v0.1.0")
+
+          version = tag[1:]
+          if event == "push" and version != cargo_version:
+              raise SystemExit(
+                  f"Git tag '{tag}' does not match Cargo.toml / plugin.json version '{cargo_version}'"
+              )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"version={version}\n")
+              out.write(f"should_publish={should_publish}\n")
+              out.write(f"is_prerelease={is_prerelease}\n")
+          print(f"Prepared release tag={tag} version={version} publish={should_publish} prerelease={is_prerelease}")
+
+  build-linux:
+    name: Build (${{ matrix.platform }} / ${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    # Build inside Ubuntu 22.04 (glibc 2.35) on modern ubuntu-24.04(-arm) runners so binaries
+    # run cleanly on Ubuntu 22.04 (ROS 2 Humble), 24.04 (Jazzy), 26.04 (Lyrical), Debian 12+,
+    # Fedora, Jetson, and Raspberry Pi OS without relying on retiring ubuntu-22.04 runners.
+    container:
+      image: ubuntu:22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Install build prerequisites in Ubuntu 22.04 container
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            cmake \
+            curl \
+            git \
+            pkg-config \
+            python3 \
+            tar \
+            gzip
+          rm -rf /var/lib/apt/lists/*
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- \
+            --default-toolchain stable \
+            --profile minimal \
+            -y
+          echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
+          "${HOME}/.cargo/bin/rustup" target add "${{ matrix.target }}"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: ${{ matrix.platform }}-ubuntu2204
+
+      - name: Build release binary
+        run: |
+          cargo build --release --locked \
+            --manifest-path rust/Cargo.toml \
+            --target "${{ matrix.target }}"
+
+      - name: Verify linkage, GLIBC floor, and smoke-test binary
+        env:
+          BIN: rust/target/${{ matrix.target }}/release/rosdistro-mcp
+        run: |
+          ls -lh "$BIN"
+          ldd "$BIN"
+          max_glibc="$(objdump -T "$BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 1 || true)"
+          echo "Max required GLIBC symbol: ${max_glibc:-none}"
+          "$BIN" --version
+          "$BIN" --validate-only --cache-dir shared/fixtures
+          python3 -c '
+          import json, subprocess, sys
+          proc = subprocess.Popen(
+              [sys.argv[1], "--transport", "stdio", "--cache-dir", "shared/fixtures", "--distros", "rolling", "--refresh-interval", "0"],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+          )
+          req = json.dumps({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"release-smoke","version":"1.0"}}}) + "\n"
+          out, err = proc.communicate(req, timeout=30)
+          assert proc.returncode == 0, f"stdio failed ({proc.returncode}): {err}"
+          resp = json.loads(out.splitlines()[0])
+          assert resp["id"] == 1 and "serverInfo" in resp["result"], f"unexpected response: {resp}"
+          print("Native stdio smoke test passed:", resp["result"]["serverInfo"])
+          ' "$BIN"
+
+      - name: Package tar.gz archive and checksum
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p dist
+          ASSET="rosdistro-mcp-${TAG}-${TARGET}.tar.gz"
+          tar -C "rust/target/${TARGET}/release" -czf "dist/${ASSET}" rosdistro-mcp
+          (cd dist && sha256sum "${ASSET}" > "${ASSET}.sha256")
+          cat > "dist/meta-${PLATFORM}.json" <<EOF
+          {
+            "platform": "${PLATFORM}",
+            "target": "${TARGET}",
+            "asset": "${ASSET}",
+            "binary": "rosdistro-mcp",
+            "format": "tar.gz",
+            "sha256": "$(awk '{print $1}' "dist/${ASSET}.sha256")"
+          }
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build (${{ matrix.platform }} / ${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            target: aarch64-apple-darwin
+            runner: macos-15
+          - platform: darwin-x64
+            target: x86_64-apple-darwin
+            runner: macos-15-intel
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: ${{ matrix.platform }}
+
+      - name: Build release binary
+        run: |
+          cargo build --release --locked \
+            --manifest-path rust/Cargo.toml \
+            --target "${{ matrix.target }}"
+
+      - name: Verify architecture and smoke-test binary
+        env:
+          BIN: rust/target/${{ matrix.target }}/release/rosdistro-mcp
+        run: |
+          ls -lh "$BIN"
+          file "$BIN"
+          otool -L "$BIN"
+          "$BIN" --version
+          "$BIN" --validate-only --cache-dir shared/fixtures
+          python3 -c '
+          import json, subprocess, sys
+          proc = subprocess.Popen(
+              [sys.argv[1], "--transport", "stdio", "--cache-dir", "shared/fixtures", "--distros", "rolling", "--refresh-interval", "0"],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+          )
+          req = json.dumps({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"release-smoke","version":"1.0"}}}) + "\n"
+          out, err = proc.communicate(req, timeout=30)
+          assert proc.returncode == 0, f"stdio failed ({proc.returncode}): {err}"
+          resp = json.loads(out.splitlines()[0])
+          assert resp["id"] == 1 and "serverInfo" in resp["result"], f"unexpected response: {resp}"
+          print("Native stdio smoke test passed:", resp["result"]["serverInfo"])
+          ' "$BIN"
+
+      - name: Package tar.gz archive and checksum
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p dist
+          ASSET="rosdistro-mcp-${TAG}-${TARGET}.tar.gz"
+          COPYFILE_DISABLE=1 tar -C "rust/target/${TARGET}/release" -czf "dist/${ASSET}" rosdistro-mcp
+          (cd dist && shasum -a 256 "${ASSET}" > "${ASSET}.sha256")
+          cat > "dist/meta-${PLATFORM}.json" <<EOF
+          {
+            "platform": "${PLATFORM}",
+            "target": "${TARGET}",
+            "asset": "${ASSET}",
+            "binary": "rosdistro-mcp",
+            "format": "tar.gz",
+            "sha256": "$(awk '{print $1}' "dist/${ASSET}.sha256")"
+          }
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build (${{ matrix.platform }} / ${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            msvc_arch: x64
+          - platform: windows-arm64
+            target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            msvc_arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Initialize MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Ensure NASM (Windows x64)
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+          }
+          if (Test-Path "C:\Program Files\NASM") {
+            "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Ensure Ninja & ClangCL for aws-lc-sys (Windows ARM64)
+        if: matrix.platform == 'windows-arm64'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+          }
+          if (-not (Get-Command clang-cl -ErrorAction SilentlyContinue)) {
+            $llvmBin = "C:\Program Files\LLVM\bin"
+            if (-not (Test-Path "$llvmBin\clang-cl.exe")) {
+              choco install llvm -y --no-progress
+            }
+            if (Test-Path $llvmBin) {
+              $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+          "CMAKE_GENERATOR=Ninja" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CC=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CXX=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: ${{ matrix.platform }}
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          cargo build --release --locked `
+            --manifest-path rust/Cargo.toml `
+            --target "${{ matrix.target }}"
+
+      - name: Smoke-test binary
+        shell: pwsh
+        env:
+          BIN: rust\target\${{ matrix.target }}\release\rosdistro-mcp.exe
+        run: |
+          Get-Item $env:BIN | Format-List Name, Length
+          & $env:BIN --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:BIN --validate-only --cache-dir shared/fixtures
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c '
+          import json, subprocess, sys
+          proc = subprocess.Popen(
+              [sys.argv[1], "--transport", "stdio", "--cache-dir", "shared/fixtures", "--distros", "rolling", "--refresh-interval", "0"],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+          )
+          req = json.dumps({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"release-smoke","version":"1.0"}}}) + "\n"
+          out, err = proc.communicate(req, timeout=30)
+          assert proc.returncode == 0, f"stdio failed ({proc.returncode}): {err}"
+          resp = json.loads(out.splitlines()[0])
+          assert resp["id"] == 1 and "serverInfo" in resp["result"], f"unexpected response: {resp}"
+          print("Native stdio smoke test passed:", resp["result"]["serverInfo"])
+          ' $env:BIN
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package zip archive and checksum
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $asset = "rosdistro-mcp-$($env:TAG)-$($env:TARGET).zip"
+          $binPath = "rust\target\$($env:TARGET)\release\rosdistro-mcp.exe"
+          Compress-Archive -Path $binPath -DestinationPath "dist\$asset" -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "dist\$asset").Hash.ToLower()
+          "$hash  $asset" | Out-File -FilePath "dist\$asset.sha256" -Encoding ascii -NoNewline
+          "`n" | Out-File -FilePath "dist\$asset.sha256" -Encoding ascii -Append -NoNewline
+          $meta = [ordered]@{
+            platform = $env:PLATFORM
+            target   = $env:TARGET
+            asset    = $asset
+            binary   = "rosdistro-mcp.exe"
+            format   = "zip"
+            sha256   = $hash
+          } | ConvertTo-Json -Depth 4
+          $meta | Out-File -FilePath "dist\meta-$($env:PLATFORM).json" -Encoding utf8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Assemble Release Manifest, Plugin Bundle & Publish
+    needs: [prepare, build-linux, build-macos, build-windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate release manifest, Antigravity plugin zip, and SHA256SUMS.txt
+        shell: python3 {0}
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          import hashlib
+          import json
+          import os
+          import stat
+          import zipfile
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          artifacts_dir = Path("release-artifacts")
+          out_dir = Path("release-dist")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          platforms = {}
+          for meta_path in sorted(artifacts_dir.glob("meta-*.json")):
+              meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+              asset_name = meta["asset"]
+              asset_file = artifacts_dir / asset_name
+              if not asset_file.is_file():
+                  raise SystemExit(f"Missing expected asset file: {asset_file}")
+
+              actual_sha = hashlib.sha256(asset_file.read_bytes()).hexdigest()
+              if actual_sha != meta["sha256"]:
+                  raise SystemExit(
+                      f"Checksum mismatch for {asset_name}: expected {meta['sha256']}, got {actual_sha}"
+                  )
+
+              dest_asset = out_dir / asset_name
+              dest_asset.write_bytes(asset_file.read_bytes())
+
+              platforms[meta["platform"]] = {
+                  "target": meta["target"],
+                  "asset": asset_name,
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{asset_name}",
+                  "sha256": actual_sha,
+                  "binary": meta["binary"],
+                  "format": meta["format"],
+              }
+
+          expected_platforms = {
+              "linux-x64",
+              "linux-arm64",
+              "darwin-arm64",
+              "darwin-x64",
+              "windows-x64",
+              "windows-arm64",
+          }
+          missing = sorted(expected_platforms - set(platforms.keys()))
+          if missing:
+              raise SystemExit(f"Missing platform builds in release matrix: {missing}")
+
+          manifest = {
+              "schema_version": 1,
+              "tag": tag,
+              "version": version,
+              "repository": f"https://github.com/{repo}",
+              "platforms": dict(sorted(platforms.items())),
+          }
+          manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+          (out_dir / "rosdistro-mcp-manifest.json").write_bytes(manifest_bytes)
+
+          # Build self-contained Antigravity plugin zip embedding pinned release checksums
+          # in release-manifest.json so `launch-mcp.mjs` can verify downloads offline-first.
+          plugin_root = Path("plugin")
+          plugin_zip_name = f"ros-distro-antigravity-plugin-{tag}.zip"
+          plugin_zip_path = out_dir / plugin_zip_name
+          fixed_dt = (2026, 1, 1, 0, 0, 0)
+
+          with zipfile.ZipFile(plugin_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for file_path in sorted(plugin_root.rglob("*")):
+                  if not file_path.is_file():
+                      continue
+                  rel = file_path.relative_to(plugin_root).as_posix()
+                  if any(p.startswith(".") or p == "__pycache__" for p in rel.split("/")):
+                      continue
+                  zi = zipfile.ZipInfo(rel, date_time=fixed_dt)
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  mode = 0o755 if rel.startswith("scripts/") else 0o644
+                  zi.external_attr = (stat.S_IFREG | mode) << 16
+                  zf.writestr(zi, file_path.read_bytes())
+
+              zi = zipfile.ZipInfo("release-manifest.json", date_time=fixed_dt)
+              zi.compress_type = zipfile.ZIP_DEFLATED
+              zi.external_attr = (stat.S_IFREG | 0o644) << 16
+              zf.writestr(zi, manifest_bytes)
+
+          # Write consolidated SHA256SUMS.txt covering all downloadable release assets
+          checksum_lines = []
+          for f in sorted(out_dir.iterdir()):
+              if not f.is_file() or f.name == "SHA256SUMS.txt":
+                  continue
+              digest = hashlib.sha256(f.read_bytes()).hexdigest()
+              checksum_lines.append(f"{digest}  {f.name}")
+          (out_dir / "SHA256SUMS.txt").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+
+          print(f"Assembled {len(checksum_lines)} release assets in {out_dir}:")
+          for line in checksum_lines:
+              print(" ", line)
+
+      - name: Upload assembled release bundle as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: assembled-release-${{ needs.prepare.outputs.tag }}
+          path: release-dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: needs.prepare.outputs.should_publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: "ROS Distro MCP & Antigravity Plugin ${{ needs.prepare.outputs.tag }}"
+          prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: release-dist/*

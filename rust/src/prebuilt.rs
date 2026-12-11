@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use flate2::Compression;
@@ -16,6 +17,8 @@ pub const PREBUILT_FORMAT_VERSION: u32 = 3;
 const MANIFEST_FILE: &str = "manifest.json";
 const SNAPSHOT_FILE: &str = "snapshot.postcard.gz";
 const TANTIVY_DIR: &str = "tantivy";
+
+static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrebuiltManifest {
@@ -85,6 +88,70 @@ pub fn write_prebuilt(
     Ok(())
 }
 
+/// Write a prebuilt artifact atomically via a sibling staging directory so concurrent readers
+/// or crashed runs never observe a half-written cache directory.
+pub fn write_prebuilt_atomic(
+    output_dir: &Path,
+    snapshot: &CatalogSnapshot,
+    schema_sha256: &str,
+) -> Result<()> {
+    let parent = output_dir.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).with_context(|| {
+        format!(
+            "failed to create prebuilt parent directory {}",
+            parent.display()
+        )
+    })?;
+
+    let seq = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let base_name = output_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("prebuilt");
+    let staging_dir: PathBuf = parent.join(format!(".{base_name}.staging-{pid}-{seq}"));
+    let backup_dir: PathBuf = parent.join(format!(".{base_name}.old-{pid}-{seq}"));
+
+    if let Err(err) = write_prebuilt(&staging_dir, snapshot, schema_sha256) {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return Err(err);
+    }
+
+    if backup_dir.exists() {
+        let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+
+    let moved_old = if output_dir.exists() {
+        std::fs::rename(output_dir, &backup_dir).with_context(|| {
+            format!(
+                "failed to stage previous prebuilt directory {} aside",
+                output_dir.display()
+            )
+        })?;
+        true
+    } else {
+        false
+    };
+
+    if let Err(err) = std::fs::rename(&staging_dir, output_dir) {
+        if moved_old {
+            let _ = std::fs::rename(&backup_dir, output_dir);
+        }
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to commit staged prebuilt directory into {}",
+                output_dir.display()
+            )
+        });
+    }
+
+    if moved_old {
+        let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+    Ok(())
+}
+
 /// Load a prebuilt artifact directory (`snapshot.postcard.gz` + mmap'd Tantivy indexes) for fast startup.
 pub fn load_prebuilt(prebuilt_dir: &Path) -> Result<(CatalogSnapshot, Arc<dyn SearchBackend>)> {
     if !prebuilt_dir.is_dir() {
@@ -127,4 +194,40 @@ pub fn load_prebuilt(prebuilt_dir: &Path) -> Result<(CatalogSnapshot, Arc<dyn Se
 
     let backend = TantivySearchBackend::open_prebuilt(&snapshot, &prebuilt_dir.join(TANTIVY_DIR))?;
     Ok((snapshot, Arc::new(backend)))
+}
+
+/// Attempt to load a cached prebuilt artifact only if it exists and matches `expected_schema_sha256`.
+/// Returns `Ok(None)` when absent or stale so `--data-dir` can rebuild cleanly.
+pub fn load_prebuilt_if_matching(
+    prebuilt_dir: &Path,
+    expected_schema_sha256: &str,
+) -> Result<Option<(CatalogSnapshot, Arc<dyn SearchBackend>)>> {
+    let manifest_path = prebuilt_dir.join(MANIFEST_FILE);
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+    let manifest_raw = match std::fs::read_to_string(&manifest_path) {
+        Ok(raw) => raw,
+        Err(_) => return Ok(None),
+    };
+    let manifest: PrebuiltManifest = match serde_json::from_str(&manifest_raw) {
+        Ok(m) => m,
+        Err(_) => return Ok(None),
+    };
+    if manifest.format_version != PREBUILT_FORMAT_VERSION
+        || manifest.schema_sha256 != expected_schema_sha256
+    {
+        return Ok(None);
+    }
+    match load_prebuilt(prebuilt_dir) {
+        Ok(loaded) => Ok(Some(loaded)),
+        Err(err) => {
+            tracing::warn!(
+                path = %prebuilt_dir.display(),
+                error = %err,
+                "discarding unreadable cached prebuilt snapshot and rebuilding from source"
+            );
+            Ok(None)
+        }
+    }
 }

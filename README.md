@@ -34,14 +34,58 @@ distro_mcp/
 │   ├── Cargo.toml / Cargo.lock
 │   ├── Dockerfile / .dockerignore
 │   ├── schemas/rosdistro_cache_3.schema.json
-│   ├── src/                               # 18 modules (incl. cache_format.rs, plugin_xml.rs)
-│   └── tests/                             # 5 integration test suites (15 total tests)
-└── python/                                # Python implementation (mcp 2.x + Starlette/Uvicorn + SQLite FTS5 + catkin_pkg + stdlib gzip)
-    ├── pyproject.toml
-    ├── Dockerfile / .dockerignore
-    ├── src/rosdistro_mcp/                 # 14 modules (6,040 LOC) + bundled schema
-    └── tests/                             # 7 pytest suites (23 total tests)
+│   ├── src/                               # 18 modules (incl. cache_format.rs, plugin_xml.rs, --data-dir & config profiles)
+│   └── tests/                             # 6 integration test suites (18 total tests)
+├── python/                                # Python implementation (mcp 2.x + Starlette/Uvicorn + SQLite FTS5 + catkin_pkg + stdlib gzip)
+│   ├── pyproject.toml
+│   ├── Dockerfile / .dockerignore
+│   ├── src/rosdistro_mcp/                 # 14 modules + bundled schema
+│   └── tests/                             # 8 pytest suites
+└── plugin/                                # External/open-source Google Antigravity plugin (`ros-distro`)
+    ├── plugin.json / mcp.json / mcp_config.json
+    ├── README.md / assets/logo.svg
+    ├── rules/AGENTS.md                    # Always-on ROS discovery routing guardrail
+    ├── agents/ros-architect.md            # Specialized ROS ecosystem architect subagent
+    ├── skills/                            # ros-discover, ros-compose, ros-pull-module, ros-configure-fork
+    └── scripts/                           # Zero-dep Node.js stdio launcher (`launch-mcp.mjs`) & fork configurator (`configure.mjs`)
 ```
+
+---
+
+## Antigravity Plugin Quickstart (`plugin/`)
+
+The [`plugin/`](plugin/README.md) directory packages `rosdistro-mcp` as an external, open-source **Google Antigravity** (and `agent-plugins.org` 1.0.0) plugin with local `stdio` execution, SHA-256-verified auto-download of prebuilt binaries from [GitHub Releases](https://github.com/tfoote/rosdistro_agy/releases), persistent per-fork index caching in `${PLUGIN_DATA}`, routing rules, four robotics workflow skills, and custom `rosdistro` fork parameterization:
+
+```bash
+# Install directly from GitHub (auto-downloads the prebuilt Rust binary on first launch)
+agy plugin install https://github.com/tfoote/rosdistro_agy/tree/main/plugin
+
+# Or validate and install from a local checkout
+cargo build --release --manifest-path rust/Cargo.toml
+agy plugin validate --strict ./plugin
+agy plugin install ./plugin
+
+# Optional: point at a custom rosdistro fork or offline cache dir
+node plugin/scripts/configure.mjs set \
+  --profile my-fork \
+  --index-url https://raw.githubusercontent.com/<org>/rosdistro/main/index-v4.yaml \
+  --distros humble,jazzy
+node plugin/scripts/configure.mjs validate
+
+# Run the plugin end-to-end integration test
+node shared/conformance/test_plugin_integration.mjs
+```
+
+### CI & Multi-Platform Release Workflows (`.github/workflows/`)
+
+- **[`.github/workflows/ci.yml`](.github/workflows/ci.yml)** — Runs Rust zero-warning checks & tests (`ubuntu-24.04`, `macos-15`, `windows-latest`), Python pytest (`3.11`, `3.13`), the 5-suite black-box conformance harness against both Rust and Python, the Antigravity plugin E2E test, and Docker build verification.
+- **[`.github/workflows/release.yml`](.github/workflows/release.yml)** — Triggered on `v*` tag pushes (or `workflow_dispatch`) to natively build, smoke-test, and checksum `rosdistro-mcp` binaries across all 6 Antigravity platforms:
+  - `x86_64-unknown-linux-gnu` & `aarch64-unknown-linux-gnu` (built inside `ubuntu:22.04` glibc 2.35 containers on `ubuntu-24.04` / `ubuntu-24.04-arm` for ROS 2 Humble / Jammy+ compatibility)
+  - `aarch64-apple-darwin` (`macos-15`) & `x86_64-apple-darwin` (`macos-15-intel`)
+  - `x86_64-pc-windows-msvc` (`windows-latest`) & `aarch64-pc-windows-msvc` (`windows-11-arm`)
+  - Publishes archives, `rosdistro-mcp-manifest.json`, `SHA256SUMS.txt`, and `ros-distro-antigravity-plugin-<tag>.zip` (with embedded pinned checksums) to GitHub Releases.
+
+See [`plugin/README.md`](plugin/README.md) for full details on environment overrides (`ROSDISTRO_INDEX_URL`, `ROSDISTRO_MCP_CACHE_DIR`, `ROSDISTRO_MCP_DISTROS`), named fork profiles, and workspace-scoped `.agents/plugins/` installation.
 
 ---
 

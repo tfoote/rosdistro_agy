@@ -7,14 +7,20 @@ use rmcp::transport::io::stdio_pipes;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use rosdistro_mcp::cli::{Cli, TransportMode};
+use rosdistro_mcp::cli::{Cli, ResolvedCliConfig, TransportMode};
 use rosdistro_mcp::http::serve_http;
 use rosdistro_mcp::ingest::{CacheSourceSpec, IngestionClient, validate_local_files};
 use rosdistro_mcp::mcp::RosDistroMcpServer;
-use rosdistro_mcp::prebuilt::{load_prebuilt, write_prebuilt};
+use rosdistro_mcp::prebuilt::{
+    load_prebuilt, load_prebuilt_if_matching, write_prebuilt, write_prebuilt_atomic,
+};
 use rosdistro_mcp::schema::CacheSchemaValidator;
+use rosdistro_mcp::search::SearchBackend;
 use rosdistro_mcp::search::tantivy_backend::TantivySearchBackend;
-use rosdistro_mcp::state::{CatalogState, spawn_refresh_loop};
+use rosdistro_mcp::state::{
+    CatalogState, PrebuiltPersistence, RefreshLoopOptions, spawn_refresh_loop,
+    spawn_refresh_loop_with_options,
+};
 
 fn init_tracing() {
     let filter =
@@ -27,17 +33,17 @@ fn init_tracing() {
         .init();
 }
 
-fn build_source_spec(cli: &Cli) -> Result<CacheSourceSpec> {
-    if let Some(index_url) = cli.effective_index_url() {
+fn build_source_spec(cfg: &ResolvedCliConfig) -> Result<CacheSourceSpec> {
+    if let Some(index_url) = cfg.effective_index_url() {
         Ok(CacheSourceSpec::IndexUrl {
             index_url,
-            cache_dir: cli.cache_dir.clone(),
-            distros_filter: cli.distros.clone(),
+            cache_dir: cfg.cache_dir.clone(),
+            distros_filter: cfg.distros.clone(),
         })
-    } else if let Some(cache_dir) = &cli.cache_dir {
+    } else if let Some(cache_dir) = &cfg.cache_dir {
         Ok(CacheSourceSpec::CacheDir {
             cache_dir: cache_dir.clone(),
-            distros_filter: cli.distros.clone(),
+            distros_filter: cfg.distros.clone(),
         })
     } else {
         bail!("no cache source specified (provide --cache-dir, --index-url, or --prebuilt-path)")
@@ -55,7 +61,16 @@ async fn main() {
 }
 
 async fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let raw_cli = Cli::parse();
+    let cli = raw_cli.resolve()?;
+
+    if let Some(ref cfg_file) = cli.config_file {
+        tracing::info!(
+            config_file = %cfg_file.display(),
+            profile = cli.active_profile.as_deref().unwrap_or("<default>"),
+            "resolved configuration file"
+        );
+    }
 
     // Mode 1: --validate-only (strict Draft 2020-12 contract validation)
     if cli.validate_only {
@@ -81,7 +96,14 @@ async fn run() -> Result<()> {
         let source = build_source_spec(&cli)?;
         let mut client = IngestionClient::new(source)?;
         let snapshot = client.load_initial(&validator).await?;
-        let out_dir = cli.effective_prebuild_output();
+        let out_dir = if cli.prebuilt_path.is_none()
+            && let Some(ref dd) = cli.data_dir
+        {
+            dd.join("prebuilt")
+                .join(cli.source_fingerprint(validator.schema_sha256()))
+        } else {
+            cli.effective_prebuild_output()
+        };
 
         let schema_sha = validator.schema_sha256().to_string();
         let out_clone = out_dir.clone();
@@ -130,6 +152,104 @@ async fn run() -> Result<()> {
             ));
         }
         state
+    } else if let Some(data_dir) = &cli.data_dir {
+        // Persistent auto-prebuild mode (`--data-dir`, e.g., Antigravity `${PLUGIN_DATA}`):
+        // isolate caches per source/fork fingerprint for instant & offline-resilient subsequent starts.
+        let validator = Arc::new(CacheSchemaValidator::load(cli.schema_path.as_deref())?);
+        let schema_sha = validator.schema_sha256().to_string();
+        let fingerprint = cli.source_fingerprint(&schema_sha);
+        let cached_prebuilt_dir = data_dir.join("prebuilt").join(&fingerprint);
+
+        let dir_for_load = cached_prebuilt_dir.clone();
+        let sha_for_load = schema_sha.clone();
+        let cached = tokio::task::spawn_blocking(move || {
+            load_prebuilt_if_matching(&dir_for_load, &sha_for_load)
+        })
+        .await
+        .context("cached prebuilt load task panicked")??;
+
+        let persist = PrebuiltPersistence {
+            target_dir: cached_prebuilt_dir.clone(),
+            schema_sha256: schema_sha.clone(),
+        };
+
+        if let Some((snapshot, search)) = cached {
+            let distro_list: Vec<String> = snapshot.distros.keys().cloned().collect();
+            tracing::info!(
+                prebuilt = %cached_prebuilt_dir.display(),
+                distros = ?distro_list,
+                "booted from persistent data-dir prebuilt snapshot"
+            );
+            let state = Arc::new(CatalogState::from_loaded(snapshot, search));
+
+            if cli.refresh_interval > 0 {
+                let source = build_source_spec(&cli)?;
+                let client = IngestionClient::new(source)?;
+                let initial_delay = cli.refresh_interval.min(5);
+                refresh_handle = Some(spawn_refresh_loop_with_options(
+                    state.clone(),
+                    client,
+                    validator,
+                    cli.refresh_interval,
+                    cancel.clone(),
+                    RefreshLoopOptions {
+                        persist: Some(persist),
+                        initial_check_delay_secs: Some(initial_delay),
+                    },
+                ));
+            }
+            state
+        } else {
+            let source = build_source_spec(&cli)?;
+            let mut client = IngestionClient::new(source)?;
+            let snapshot = client.load_initial(&validator).await?;
+            let distro_list: Vec<String> = snapshot.distros.keys().cloned().collect();
+
+            let dir_for_write = cached_prebuilt_dir.clone();
+            let sha_for_write = schema_sha.clone();
+            let (snapshot, search) = tokio::task::spawn_blocking(move || {
+                match write_prebuilt_atomic(&dir_for_write, &snapshot, &sha_for_write) {
+                    Ok(()) => {
+                        let (loaded_snap, mmap_backend) = load_prebuilt(&dir_for_write)?;
+                        Ok::<_, anyhow::Error>((loaded_snap, mmap_backend))
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %dir_for_write.display(),
+                            error = %err,
+                            "failed to write persistent data-dir prebuilt snapshot; falling back to in-RAM index"
+                        );
+                        let backend = TantivySearchBackend::build_in_ram(&snapshot)?;
+                        let search: Arc<dyn SearchBackend> = Arc::new(backend);
+                        Ok::<_, anyhow::Error>((snapshot, search))
+                    }
+                }
+            })
+            .await
+            .context("data-dir prebuild task panicked")??;
+
+            tracing::info!(
+                prebuilt = %cached_prebuilt_dir.display(),
+                distros = ?distro_list,
+                "ingested, validated, and persisted V3 cache snapshot"
+            );
+            let state = Arc::new(CatalogState::from_loaded(snapshot, search));
+
+            if cli.refresh_interval > 0 {
+                refresh_handle = Some(spawn_refresh_loop_with_options(
+                    state.clone(),
+                    client,
+                    validator,
+                    cli.refresh_interval,
+                    cancel.clone(),
+                    RefreshLoopOptions {
+                        persist: Some(persist),
+                        initial_check_delay_secs: None,
+                    },
+                ));
+            }
+            state
+        }
     } else {
         let validator = Arc::new(CacheSchemaValidator::load(cli.schema_path.as_deref())?);
         let source = build_source_spec(&cli)?;

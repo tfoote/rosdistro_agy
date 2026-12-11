@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "ros-distro",
+  "displayName": "ROS Distro",
+  "version": "0.1.0",
+  "description": "Discover, inspect, and pull packages, interfaces (.msg/.srv/.action), launch summaries, pluginlib extensions, and rosdep dependencies from ROS distributions or custom rosdistro forks.",
+  "category": "development",
+  "keywords": [
+    "ros",
+    "ros2",
+    "robotics",
+    "rosdistro",
+    "packages",
+    "interfaces",
+    "mcp"
+  ],
+  "logo": "assets/logo.svg",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "ROS Infrastructure",
+    "url": "https://ros.org"
+  },
+  "homepage": "https://index.ros.org",
+  "repository": "https://github.com/tfoote/rosdistro_agy",
+  "suggestedPrompts": [
+    "Find maintained ROS 2 Jazzy packages for 2D LiDAR SLAM and compare their dependencies",
+    "Design a ROS 2 navigation stack using existing Nav2 packages, exact action interfaces, and launch arguments",
+    "Pull the right ROS 2 camera calibration and AprilTag packages into my workspace with package.xml and .repos entries"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ros": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/launch-mcp.mjs"
+      ],
+      "timeoutSeconds": 120
+    }
+  }
+}
