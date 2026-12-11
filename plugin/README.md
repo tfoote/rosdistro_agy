@@ -142,6 +142,76 @@ To standardize a custom fork for every developer on a robotics repository, eithe
 - **Custom fork validation errors**: Run `node scripts/configure.mjs validate` for exact JSONPath schema diagnostics. Format 3 extended caches must be `.json` or `.json.gz` (legacy `.yaml.gz` and `.json.zst` extended caches are explicitly rejected).
 - **Changes to `config.json` didn't take effect yet**: Toggle the **ROS Distro** plugin off and back on in Antigravity (**Customizations → Installed**) so the local `stdio` server restarts with the updated config.
 
+---
+
+## Making a Release
+
+Releases are built and published automatically by [`.github/workflows/release.yml`](https://github.com/tfoote/rosdistro_agy/blob/main/.github/workflows/release.yml) whenever a `v*` Git tag is pushed (or on demand via `workflow_dispatch`).
+
+### 1. Bump and Align Versions
+
+The release workflow strictly enforces that `rust/Cargo.toml`, `plugin/plugin.json`, and the pushed Git tag (`v<version>`) all match, and builds Rust with `--locked`:
+
+1. Set the new version (e.g. `0.2.0` or `0.2.0-rc.1`) in:
+   - `plugin/plugin.json` (`"version"`)
+   - `rust/Cargo.toml` (`[package].version`)
+2. Refresh `rust/Cargo.lock` so `cargo build --release --locked` succeeds in CI:
+   ```bash
+   cargo update --workspace --manifest-path rust/Cargo.toml
+   ```
+3. *(Recommended)* Keep the Python server version aligned in `python/pyproject.toml` and `python/src/rosdistro_mcp/__init__.py`.
+
+### 2. Validate Locally Before Tagging
+
+```bash
+# Strict Rust check & unit/integration tests
+RUSTFLAGS="-D warnings" cargo check --manifest-path rust/Cargo.toml --all-targets --locked
+cargo test --manifest-path rust/Cargo.toml --all-targets --locked
+
+# Antigravity plugin schema & end-to-end integration test
+agy plugin validate --strict ./plugin   # if agy CLI is installed
+node shared/conformance/test_plugin_integration.mjs
+```
+
+Make sure the main [CI workflow](https://github.com/tfoote/rosdistro_agy/blob/main/.github/workflows/ci.yml) is green on `main`.
+
+### 3. Optional: Dry-Run Build via `workflow_dispatch`
+
+Before pushing a public tag, you can run **Release Prebuilt Binaries & Antigravity Plugin** manually from the GitHub Actions UI (or `gh workflow run release.yml`) with `publish_release=false` (the default). This compiles and smoke-tests all 6 platforms and uploads the `assembled-release-v<version>` workflow artifact without creating a GitHub Release.
+
+### 4. Commit, Tag, and Push
+
+```bash
+git commit -am "Release v0.2.0"
+git push origin main
+git tag -a v0.2.0 -m "Release v0.2.0"
+git push origin v0.2.0
+```
+
+Tags containing a hyphen after `v` (e.g. `v0.2.0-rc.1`) are automatically marked as GitHub **prereleases**.
+
+### What Gets Published
+
+The workflow natively builds, verifies (`--version`, `--validate-only`, and live `stdio` MCP `initialize`), checksums, and attaches the following assets to the GitHub Release:
+
+- **Prebuilt `rosdistro-mcp` binaries (6 platforms)**:
+  - `linux-x64` (`x86_64-unknown-linux-gnu`) & `linux-arm64` (`aarch64-unknown-linux-gnu`) — built in `ubuntu:22.04` (glibc 2.35) containers for compatibility across Ubuntu 22.04+ (ROS 2 Humble/Jazzy/Lyrical), Debian 12+, Jetson, and Raspberry Pi OS
+  - `darwin-arm64` (`aarch64-apple-darwin`) & `darwin-x64` (`x86_64-apple-darwin`) (`MACOSX_DEPLOYMENT_TARGET=11.0`)
+  - `windows-x64` (`x86_64-pc-windows-msvc`) & `windows-arm64` (`aarch64-pc-windows-msvc`)
+- **`rosdistro-mcp-manifest.json`** — platform download URLs and SHA-256 checksums used by `scripts/download-bin.mjs` (resolving `v<plugin.json version>` first, falling back to `latest`).
+- **`ros-distro-antigravity-plugin-v<version>.zip`** — self-contained Antigravity plugin bundle with `release-manifest.json` embedded for offline-first SHA-256 verification.
+- **`SHA256SUMS.txt`** — consolidated SHA-256 checksums for all published assets.
+
+### 5. Post-Release Verification
+
+Once the GitHub Release is live, verify binary auto-download and checksum validation end-to-end:
+
+```bash
+node plugin/scripts/configure.mjs install-binary --force
+```
+
+---
+
 ## License
 
 Apache-2.0.
