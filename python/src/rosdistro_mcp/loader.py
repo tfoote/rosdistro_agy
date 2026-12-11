@@ -22,6 +22,7 @@ import gzip
 import hashlib
 import logging
 from pathlib import Path
+import time
 from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -49,6 +50,12 @@ logger = logging.getLogger(__name__)
 
 _EXT_JSON_SUFFIX = "-extended-cache.json"
 _EXT_GZ_SUFFIX = "-extended-cache.json.gz"
+_LOCAL_MTIME_RACY_NS = 2_000_000_000
+
+
+def _is_mtime_racy(mtime_ns: int) -> bool:
+    age_ns = time.time_ns() - mtime_ns
+    return age_ns < _LOCAL_MTIME_RACY_NS
 
 
 def utc_now_iso() -> str:
@@ -376,6 +383,7 @@ class CacheSourceLoader:
             and prev.parsed is not None
             and prev.mtime_ns == st.st_mtime_ns
             and prev.file_size == st.st_size
+            and not _is_mtime_racy(st.st_mtime_ns)
         ):
             return prev.parsed, prev
         raw = local_path.read_bytes()
@@ -469,6 +477,7 @@ class CacheSourceLoader:
                     and prev.distro_data is not None
                     and prev.mtime_ns == st.st_mtime_ns
                     and prev.file_size == st.st_size
+                    and not _is_mtime_racy(st.st_mtime_ns)
                 ):
                     staged_entries[target.distro] = prev
                     continue
