@@ -32,12 +32,33 @@ async fn search_ranking_filters_and_prebuilt_roundtrip() {
 
     let ram_backend = TantivySearchBackend::build_in_ram(&snapshot).expect("build ram tantivy");
 
-    // Prebuild write + load round-trip
+    // Prebuild write + load round-trip (Format V3: postcard + gzip)
     let tmp = tempfile::tempdir().expect("tempdir");
     let prebuilt_dir = tmp.path().join("prebuilt");
     write_prebuilt(&prebuilt_dir, &snapshot, validator.schema_sha256()).expect("write prebuilt");
+    assert!(prebuilt_dir.join("snapshot.postcard.gz").is_file());
+    assert!(!prebuilt_dir.join("snapshot.postcard.zst").exists());
     let (loaded_snap, mmap_backend) = load_prebuilt(&prebuilt_dir).expect("load prebuilt");
     assert_eq!(loaded_snap.distros.len(), snapshot.distros.len());
+
+    // Stale Format V2 prebuilt manifest must be cleanly rejected
+    let stale_dir = tmp.path().join("stale_v2");
+    std::fs::create_dir_all(&stale_dir).unwrap();
+    std::fs::write(
+        stale_dir.join("manifest.json"),
+        serde_json::json!({
+            "format_version": 2,
+            "schema_sha256": validator.schema_sha256(),
+            "loaded_at": "2026-12-01T00:00:00Z",
+            "distros": ["rolling"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(
+        load_prebuilt(&stale_dir).is_err(),
+        "Format V2 prebuilt directory must be rejected"
+    );
 
     // Verify prebuilt round-trip fidelity for new Format 3 fields
     let loaded_rolling = loaded_snap.distros.get("rolling").unwrap();
