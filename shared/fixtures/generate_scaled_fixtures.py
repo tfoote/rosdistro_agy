@@ -963,6 +963,16 @@ def build_distro_cache(distro: str, packages_per_distro: int) -> tuple[dict, dic
             "permanent": True,
             "error": "HTTP Error 404: Not Found",
         },
+        "release_failures": {
+            "broken_scaled_pkg": {
+                "url": "https://github.com/example-broken/broken_scaled_repo-release.git",
+                "version": "0.1.0-1",
+                "tag": f"release/{distro}/broken_scaled_pkg/0.1.0-1",
+                "failed_at": "2026-11-30T23:06:00Z",
+                "permanent": True,
+                "error": "Release tag not found",
+            },
+        },
     }
 
     cache_doc = {

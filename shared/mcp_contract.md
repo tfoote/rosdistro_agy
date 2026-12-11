@@ -2,7 +2,7 @@
 
 This document is the **single source of truth** for both the Python (`python/`) and Rust (`rust/`) MCP server implementations and the shared black-box conformance/benchmark suite (`shared/conformance/`). Both implementations MUST match this contract identically.
 
-**Format 3 Wire Format (Clean Break)**: Format 3 extended caches use the **repository-centric colocated schema** (`rosdistro#221`) and are **strictly JSON / gzip-compressed JSON** (`.json` and `.json.gz`, standard RFC 1952 gzip). YAML Format 3 extended caches (`*-extended-cache.yaml(.gz)`) and legacy `.json.zst` Format 3 caches are NOT supported. Upstream `index-v4.yaml` remains YAML.
+**Format 3 Wire Format (Clean Break)**: Format 3 extended caches use the **repository-centric colocated schema** (`rosdistro#221` / `#222` / `#223`, `extended_cache_refactor` @ `72162247`: `anyOf` nullable objects and per-repo `release_failures`) and are **strictly JSON / gzip-compressed JSON** (`.json` and `.json.gz`, standard RFC 1952 gzip). YAML Format 3 extended caches (`*-extended-cache.yaml(.gz)`) and legacy `.json.zst` Format 3 caches are NOT supported. Upstream `index-v4.yaml` remains YAML.
 
 ---
 
@@ -122,9 +122,12 @@ Resolve `distribution_type`, `distribution_status`, and `python_version` per dis
 
 ### 3.2 Source & Release Merge (`rosindex` `discovery.py` Parity)
 Top-level `release_platforms` provides the merged platform map directly (`{os_name: [codename, ...]}`). For each repository `repo_name` in top-level `repositories`:
-1. **Checkout / VCS fields** (from `repositories[repo_name].distribution`, `metadata`, and `source_failure`):
+1. **Checkout / VCS fields** (from `repositories[repo_name].distribution`, `metadata`, `source_failure`, and `release_failures`):
    - When `distribution` is present, select repository spec in priority order: `source` → `doc` (when `config.fallback_src_to_doc` is true or `release` is absent) → `release` → `doc`.
+   - Normalize non-null `source_failure` (`failed_info`) to `{"url": str, "version": str | null, "failed_at": str, "permanent": bool | null, "error": str | null}` (defaulting omitted optional fields to `null`).
+   - Normalize optional `release_failures` (`{pkg_name: failed_release_entry}`) into a package-name-sorted map where each value is `{"url": str, "version": str | null, "tag": str | null, "failed_at": str, "permanent": bool | null, "error": str | null}` (defaulting omitted optional fields to `null`; `{}` when absent).
    - When `distribution` is absent/null and `source_failure` is present (failed-only repository entry), synthesize `uri = source_failure.url`, `vcs_type = "git"`, `version = source_failure.version or "HEAD"`, `released = false`, `failed_info = source_failure`.
+   - When `distribution` and `source_failure` are both absent/null and `release_failures` is non-empty (release-failure-only repository entry), let `first` be the entry for the lexicographically first package key in `release_failures`, and synthesize `uri = first.url`, `vcs_type = "git"`, `version = first.tag or first.version or "HEAD"`, `released = false`, `failed_info = null`.
    - `uri`: `spec.url`.
    - `vcs_type`: `spec.type` (default `"git"`).
    - `released`: `true` if `"release"` block exists in `distribution`, else `false`.
@@ -137,6 +140,7 @@ Top-level `release_platforms` provides the merged platform map directly (`{os_na
 2. **Canonical colocated package extraction & merge**:
    - Per schema `$defs/repository_entry` and `$defs/package_entry`, keys under `repositories[repo_name].packages` are canonical ROS package names (`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`), each containing optional `"source"` (requiring `package_path`, `""` for repo root) and/or `"release"` resource maps.
    - **Cross-repo moved/split packages**: If a package has `"source"` in `repo_b` and `"release"` in `repo_a`, prefer the `"source"` repository (`repo_b`) as the canonical package owner, merging missing/null fallback fields (`package.xml`, `README.md`, `CHANGELOG.rst`) and `released` / `release_version` metadata from `repo_a.packages[pkg].release`, and do not let `repo_a`'s release-only entry overwrite `repo_b`'s source entry.
+   - **Package-level `release_failure` lookup**: For each indexed package `P`, attach `release_failure` from its canonical owner repository's `release_failures[P]` if present, else fall back to the lexicographically first repository whose `release_failures` contains `P` (covering moved/split packages whose release failed in another repository), else `null`.
    - Within a repository, for packages with a `"source"` object: prefer `source`, merging missing/null fields (`package.xml`, `README.md`, `CHANGELOG.rst`) from `release` (local or cross-repo). Interface path lists (`launch_files`, `msg_files`, `srv_files`, `action_files`) are read strictly from `source`.
    - For packages with `"release"` only (and no `"source"` in any repository): use `release` resources, set `package_path` to `""` if `len(release_pkgs) == 1` else `pkg_name`, and expand `distribution.release.tags.release` for `browse_ref`/`raw_ref` (using `distribution.release.url` / `type` when available).
    - Replace literal `:{version}` in `package.xml` (if present) with `release_version.split("-")[0]` (or `"0.0.0"`).
@@ -282,6 +286,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
       "package_count": 28,
       "repo_count": 14,
       "failed_repo_count": 2,
+      "release_failure_count": 2,
       "has_rosdep": true,
       "rosdep_key_count": 6,
       "plugin_count": 2,
@@ -300,7 +305,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   ]
 }
 ```
-(`distros` sorted by name; `last_updated` = required top-level `generated_at` in the Format 3 cache; `plugin_count` = total parsed `plugin_classes` across all packages in distro; `interface_definition_count` = total non-null definitions across `msg_definitions`, `srv_definitions`, `action_definitions`; `launch_summary_count` = total non-null entries in `launch_summaries`.)
+(`distros` sorted by name; `last_updated` = required top-level `generated_at` in the Format 3 cache; `failed_repo_count` = number of repositories with non-null `source_failure`; `release_failure_count` = total number of per-package entries across all `repositories.<repo>.release_failures` maps in the distro; `plugin_count` = total parsed `plugin_classes` across all packages in distro; `interface_definition_count` = total non-null definitions across `msg_definitions`, `srv_definitions`, `action_definitions`; `launch_summary_count` = total non-null entries in `launch_summaries`.)
 
 ### 4.2 `search_packages`
 - **Arguments**:
@@ -377,6 +382,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   "is_deprecated": false,
   "released": true,
   "release_version": "1.3.0-1",
+  "release_failure": null,
   "core_tier": null,
   "plugins": [{"tag": "nav2_core", "plugin": "${prefix}/global_planner_plugin.xml"}],
   "plugin_classes": [
@@ -604,6 +610,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
       "packages_count": 5,
       "packages": ["nav2_bringup", "nav2_bt_navigator", "nav2_core", "nav2_msgs", "nav2_planner"],
       "failed": false,
+      "release_failure_count": 0,
       "score": 11.0
     }
   ]
@@ -613,7 +620,7 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
 
 ### 4.8 `get_repo`
 - **Arguments**: `repo: str`, `distro: str | None = None`
-- **Returns** (also succeeds for repos present with `source_failure` only and no `distribution` block):
+- **Returns** (also succeeds for repos present with `source_failure` only or `release_failures` only and no `distribution` block):
 ```json
 {
   "distro": "rolling",
@@ -642,13 +649,14 @@ Every tool returns a single `TextContent` item containing a serialized JSON obje
   "has_readme": true,
   "has_contributing": true,
   "failed_info": null,
+  "release_failures": {},
   "links": {
     "browse_uri": "https://github.com/ros-navigation/navigation2/tree/main",
     "raw_uri": "https://raw.githubusercontent.com/ros-navigation/navigation2/<ref>"
   }
 }
 ```
-When a repo has a non-null `source_failure`, `failed_info` is `{"url": "...", "version": ..., "failed_at": "...", "permanent": ..., "error": ...}`.
+When a repo has a non-null `source_failure`, `failed_info` is `{"url": "...", "version": ..., "failed_at": "...", "permanent": ..., "error": ...}`. When a repo has `release_failures`, `release_failures` maps each sorted failed package name to `{"url": "...", "version": ..., "tag": ..., "failed_at": "...", "permanent": ..., "error": ...}` (`{}` when none).
 
 ### 4.9 `compare_package_distros`
 - **Arguments**: `package: str`

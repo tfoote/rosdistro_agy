@@ -1423,8 +1423,17 @@ def build_distro_cache(distro, ver_bump, dist_meta):
                     "source": {"package_path": "tf2_ros", "package.xml": tf2_ros_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
                 },
                 "legacy_tf_bridge": {
-                    "release": rel_pkg(f"{ver('1.0.0')}-1", legacy_tf_xml),
                     "source": {"package_path": "legacy_tf_bridge", "package.xml": legacy_tf_xml, "launch_files": [], "msg_files": [], "srv_files": [], "action_files": []},
+                },
+            },
+            "release_failures": {
+                "legacy_tf_bridge": {
+                    "url": "https://github.com/ros2-gbp/geometry2-release.git",
+                    "version": f"{ver('0.32.0')}-1",
+                    "tag": f"release/{distro}/legacy_tf_bridge/{ver('0.32.0')}-1",
+                    "failed_at": "2026-11-30T23:07:00Z",
+                    "permanent": True,
+                    "error": "Release tag not found on remote repository",
                 },
             },
         },
@@ -1526,6 +1535,26 @@ def build_distro_cache(distro, ver_bump, dist_meta):
                 "failed_at": "2026-11-30T23:06:00Z",
                 "permanent": False,
                 "error": "Command 'git ls-remote' timed out after 60 seconds",
+            },
+        },
+        "broken_release_repo": {
+            "distribution": {
+                "release": {
+                    "packages": ["broken_release_pkg"],
+                    "tags": {"release": f"release/{distro}/{{package}}/{{version}}"},
+                    "url": "https://github.com/example-broken/broken_release_repo-release.git",
+                    "version": f"{ver('0.5.0')}-1",
+                },
+                "status": "unmaintained",
+            },
+            "packages": {},
+            "release_failures": {
+                "broken_release_pkg": {
+                    "url": "https://github.com/example-broken/broken_release_repo-release.git",
+                    "version": f"{ver('0.5.0')}-1",
+                    "failed_at": "2026-11-30T23:08:00Z",
+                    "permanent": False,
+                },
             },
         },
     }
@@ -1792,6 +1821,29 @@ def extract_rosdep_summary(resolved):
     return platforms, installers, description
 
 
+def _normalize_failed_repo(raw):
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "url": raw["url"],
+        "version": raw.get("version"),
+        "failed_at": raw["failed_at"],
+        "permanent": raw.get("permanent"),
+        "error": raw.get("error"),
+    }
+
+
+def _normalize_failed_release(raw):
+    return {
+        "url": raw["url"],
+        "version": raw.get("version"),
+        "tag": raw.get("tag"),
+        "failed_at": raw["failed_at"],
+        "permanent": raw.get("permanent"),
+        "error": raw.get("error"),
+    }
+
+
 def compute_golden_for_distro(distro, cache_data, dist_meta):
     repos_map = cache_data.get("repositories") or {}
     rosdep_res = cache_data.get("rosdep_resources")
@@ -1809,15 +1861,28 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
     pkg_records = {}
     repo_records = {}
     failed_count = 0
+    release_failure_count = 0
+    all_release_failures_by_pkg = {}
 
     for repo_name in sorted(repos_map.keys()):
         repo_entry = repos_map[repo_name]
         r_spec = repo_entry.get("distribution") or {}
         r_meta = repo_entry.get("metadata") or {}
         pkgs_entry = repo_entry.get("packages") or {}
-        source_failure = repo_entry.get("source_failure")
-        if isinstance(source_failure, dict):
+        source_failure = _normalize_failed_repo(repo_entry.get("source_failure"))
+        if source_failure is not None:
             failed_count += 1
+
+        rel_failures_raw = repo_entry.get("release_failures")
+        release_failures = {}
+        if isinstance(rel_failures_raw, dict):
+            for fp_name in sorted(rel_failures_raw.keys()):
+                entry = rel_failures_raw[fp_name]
+                if isinstance(entry, dict):
+                    norm = _normalize_failed_release(entry)
+                    release_failures[fp_name] = norm
+                    all_release_failures_by_pkg.setdefault(fp_name, norm)
+        release_failure_count += len(release_failures)
 
         src_spec = r_spec.get("source")
         doc_spec = r_spec.get("doc")
@@ -1826,14 +1891,25 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
         release_version = rel_spec.get("version") if rel_spec else None
 
         active_spec = src_spec or doc_spec or rel_spec
-        uri = active_spec["url"]
-        vcs_type = active_spec.get("type", "git")
+        if active_spec is not None:
+            uri = active_spec["url"]
+            vcs_type = active_spec.get("type", "git")
+        elif source_failure is not None:
+            uri = source_failure["url"]
+            vcs_type = "git"
+        elif release_failures:
+            first_rf = next(iter(release_failures.values()))
+            uri = first_rf["url"]
+            vcs_type = "git"
+        else:
+            uri = ""
+            vcs_type = "git"
 
         ref = r_meta.get("ref")
         if src_spec or doc_spec:
             spec_ver = active_spec.get("version")
             version = str(ref) if (spec_ver in (None, "HEAD", "REMOTE_HEAD") and ref) else str(spec_ver or "HEAD")
-        else:
+        elif rel_spec is not None:
             rel_pkgs = rel_spec.get("packages") or [repo_name]
             tag_tpl = (rel_spec.get("tags") or {}).get("release")
             if tag_tpl and release_version:
@@ -1844,6 +1920,13 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
                 )
             else:
                 version = str(release_version or "HEAD")
+        elif source_failure is not None:
+            version = str(source_failure.get("version") or "HEAD")
+        elif release_failures:
+            first_rf = next(iter(release_failures.values()))
+            version = str(first_rf.get("tag") or first_rf.get("version") or "HEAD")
+        else:
+            version = str(ref or "HEAD")
 
         urls_info = synthesize_urls(uri, vcs_type, version, ref or version, "", distro, "", eff_dist_type)
         pkg_names_here = []
@@ -1982,6 +2065,7 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
             "has_readme": bool(r_meta.get("readme")),
             "has_contributing": bool(r_meta.get("contributing")),
             "failed_info": source_failure,
+            "release_failures": release_failures,
             "links": {
                 "browse_uri": urls_info["repo_browse_uri"],
                 "raw_uri": urls_info["repo_raw_uri"],
@@ -2133,6 +2217,10 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
             "is_deprecated": is_deprecated,
             "released": rec["released"],
             "release_version": rec["release_version"],
+            "release_failure": (
+                repo_records[rec["repo_name"]]["release_failures"].get(p_name)
+                or all_release_failures_by_pkg.get(p_name)
+            ),
             "core_tier": None,
             "plugins": plugins,
             "plugin_classes": plugin_classes,
@@ -2216,6 +2304,7 @@ def compute_golden_for_distro(distro, cache_data, dist_meta):
         "package_count": len(parsed_packages),
         "repo_count": len(repo_records),
         "failed_repo_count": failed_count,
+        "release_failure_count": release_failure_count,
         "has_rosdep": isinstance(rosdep_res, dict),
         "rosdep_key_count": len(rosdep_golden),
         "plugin_count": total_plugins,
@@ -2301,6 +2390,21 @@ def generate_invalid_fixtures(base_valid):
     # 10. legacy_yaml_cache.yaml.gz (Format 3 YAML must be rejected)
     yaml_bytes = yaml.safe_dump(base_valid, sort_keys=False).encode("utf-8")
     (INVALID_DIR / "legacy_yaml_cache.yaml.gz").write_bytes(compress_gzip(yaml_bytes))
+
+    # 11. invalid_release_failure_missing_failed_at.json (missing required failed_at)
+    bad_rf_req = copy.deepcopy(base_valid)
+    del bad_rf_req["repositories"]["tf_tools"]["release_failures"]["legacy_tf_bridge"]["failed_at"]
+    write_json_and_gz(bad_rf_req, json_path=INVALID_DIR / "invalid_release_failure_missing_failed_at.json")
+
+    # 12. invalid_release_failure_bad_pkg_key.json (violates propertyNames canonical pattern)
+    bad_rf_key = copy.deepcopy(base_valid)
+    bad_rf_key["repositories"]["tf_tools"]["release_failures"][""] = bad_rf_key["repositories"]["tf_tools"]["release_failures"].pop("legacy_tf_bridge")
+    write_json_and_gz(bad_rf_key, json_path=INVALID_DIR / "invalid_release_failure_bad_pkg_key.json")
+
+    # 13. invalid_release_failure_null.json (release_failures is object-only, NOT nullable)
+    bad_rf_null = copy.deepcopy(base_valid)
+    bad_rf_null["repositories"]["tf_tools"]["release_failures"] = None
+    write_json_and_gz(bad_rf_null, json_path=INVALID_DIR / "invalid_release_failure_null.json")
 
 
 def main():
@@ -2419,7 +2523,8 @@ def main():
         d_info = golden["distros"][distro]
         print(
             f"Generated {distro}: {d_info['package_count']} pkgs, {d_info['repo_count']} repos, "
-            f"{d_info['failed_repo_count']} failed, {d_info['plugin_count']} plugins, "
+            f"{d_info['failed_repo_count']} failed, {d_info['release_failure_count']} release_failures, "
+            f"{d_info['plugin_count']} plugins, "
             f"{d_info['interface_definition_count']} defs, {d_info['launch_summary_count']} launch_summaries, "
             f"{d_info['rosdep_key_count']} rosdep keys"
         )
