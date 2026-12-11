@@ -1,8 +1,8 @@
 # ROS Distro Format 3 Extended Cache MCP Server (`rosdistro-mcp`)
 
-An **offline-capable, 100% self-contained Model Context Protocol (MCP) server** for discovering, searching, and inspecting ROS distributions, packages, repositories, dependencies, full interface definitions (`.msg`, `.srv`, `.action`), static launch summaries, pluginlib exports, OS/Python `rosdep` system dependencies, and cached documentation directly from **ROS Distro Format 3 extended caches** (`<distro>-extended-cache.json(.gz)` from [`ros-infrastructure/rosdistro#221`](https://github.com/ros-infrastructure/rosdistro/pull/221), landing into `extended_cache_refactor` @ `03cc2b7f`).
+An **offline-capable, 100% self-contained Model Context Protocol (MCP) server** for discovering, searching, and inspecting ROS distributions, packages, repositories, dependencies, full interface definitions (`.msg`, `.srv`, `.action`), static launch summaries, pluginlib exports, OS/Python `rosdep` system dependencies, and cached documentation directly from **ROS Distro Format 3 extended caches** (`<distro>-extended-cache.json(.gz)` from [`ros-infrastructure/rosdistro`](https://github.com/ros-infrastructure/rosdistro/tree/extended_cache_refactor) `extended_cache_refactor` @ `72162247`, including `#221`, `#222`, and `#223`).
 
-> **Format 3 Clean Break (`.json` / `.json.gz`, Colocated Shape A)**: Format 3 extended caches use the **repository-centric colocated schema** (`repositories.<repo>.{distribution, metadata, packages, source_failure}`, required RFC-3339 UTC `generated_at`, top-level `release_platforms` / `tags`, `readme_filename` / `contributing_filename`, and structured `truncation` without leading underscores) and are strictly **JSON** or **gzip-compressed JSON** (`.json` / `.json.gz`, standard RFC 1952 gzip). Pre-JSON Format 3 YAML caches (`*-extended-cache.yaml(.gz)`) and legacy `.json.zst` caches are **not supported** and are explicitly rejected. (`index-v4.yaml` remains YAML; auto-derivation maps `*-cache.yaml.gz` → `*-extended-cache.json.gz` and `*-cache.yaml` → `*-extended-cache.json`.)
+> **Format 3 Clean Break (`.json` / `.json.gz`, Colocated Shape A)**: Format 3 extended caches use the **repository-centric colocated schema** (`repositories.<repo>.{distribution, metadata, packages, source_failure, release_failures}`, native `anyOf` nullable objects, required RFC-3339 UTC `generated_at`, top-level `release_platforms` / `tags`, `readme_filename` / `contributing_filename`, and structured `truncation` without leading underscores) and are strictly **JSON** or **gzip-compressed JSON** (`.json` / `.json.gz`, standard RFC 1952 gzip). Pre-JSON Format 3 YAML caches (`*-extended-cache.yaml(.gz)`) and legacy `.json.zst` caches are **not supported** and are explicitly rejected. (`index-v4.yaml` remains YAML; auto-derivation maps `*-cache.yaml.gz` → `*-extended-cache.json.gz` and `*-cache.yaml` → `*-extended-cache.json`.)
 
 This repository contains **two independent, contract-identical implementations** — **Rust (`rust/`)** and **Python (`python/`)** — verified against a single canonical contract, Draft 2020-12 JSON Schema, offline golden fixtures, and black-box conformance/benchmark harness (`shared/`).
 
@@ -24,9 +24,9 @@ distro_mcp/
 ├── DECISIONS.md                           # Master architecture & implementation decision log
 ├── V3_CACHE_WISHLIST.md                   # Upstream rosdistro#209 status & remaining requests
 ├── shared/
-│   ├── rosdistro_cache_3.schema.json      # Canonical Draft 2020-12 Format 3 schema (rosdistro#221)
+│   ├── rosdistro_cache_3.schema.json      # Canonical Draft 2020-12 Format 3 schema (extended_cache_refactor @ 72162247)
 │   ├── mcp_contract.md                    # Canonical CLI, HTTP, pagination, and MCP specification
-│   ├── fixtures/                          # 5-distro .json/.json.gz fixtures, 10 invalid fixtures, golden_expected.json, 3k generator
+│   ├── fixtures/                          # 5-distro .json/.json.gz fixtures, 13 invalid fixtures, golden_expected.json, 3k generator
 │   └── conformance/
 │       ├── run_conformance.py             # Black-box 5-suite conformance harness (HTTP, stdio, reload, prebuild, validate)
 │       └── run_benchmark.py               # Black-box 3,000-pkg startup, RSS, 6-tool latency, and search relevance benchmark
@@ -131,7 +131,7 @@ cargo build --release --manifest-path rust/Cargo.toml
 
 ### Prebuild & Instant Mmap Startup (`--prebuild` / `--prebuilt-path`)
 ```bash
-# 1. Validate, ingest, and write compact Prebuilt Format V3 directory (postcard+gzip + 5 mmap Tantivy indexes/distro)
+# 1. Validate, ingest, and write compact Prebuilt Format V4 directory (postcard+gzip + 5 mmap Tantivy indexes/distro)
 ./rust/target/release/rosdistro-mcp \
   --prebuild \
   --cache-dir shared/fixtures \
@@ -188,7 +188,7 @@ python/.venv/bin/rosdistro-mcp --validate-only shared/fixtures/humble-extended-c
 
 ### Prebuild & Fast SQLite FTS5 Startup (`--prebuild` / `--prebuilt-path`)
 ```bash
-# 1. Validate, ingest, and compile immutable SQLite schema v2 + 5 FTS5 tables
+# 1. Validate, ingest, and compile immutable SQLite schema v3 + 5 FTS5 tables
 python/.venv/bin/rosdistro-mcp \
   --prebuild \
   --cache-dir shared/fixtures \

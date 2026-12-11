@@ -4,11 +4,11 @@ Because this MCP server is intentionally **100% self-contained to the Format 3 e
 
 This document consolidates the baseline wishlist with concrete schema and interoperability gaps discovered across the Python (`python/WISHLIST_NOTES.md`) and Rust (`rust/WISHLIST_NOTES.md`) implementations.
 
-> **Upstream Sync (`ros-infrastructure/rosdistro#209` + [`rosdistro#221`](https://github.com/ros-infrastructure/rosdistro/pull/221) @ `03cc2b7f`)**: **11 of 12** wishlist items have shipped (`#1`, `#2`, `#4`, `#5`, `#6`, `#7`, `#8`, `#9` [`generated_at` + UTC timestamps], `#10`, `#11` [`.json.gz` + colocated Shape A], and `#12` [structured `truncation` without `_` prefixes]). Only item **`#3`** remains partially open (repo-level `metadata.readme_filename` & `metadata.contributing_filename` shipped in `#221`; package-level `.md`/`.rst` doc candidate fallback remains open).
+> **Upstream Sync (`ros-infrastructure/rosdistro#209` + `extended_cache_refactor` @ `72162247`, incl. `#221`, `#222` native `anyOf`, `#223` `release_failures`)**: **11 of 12** wishlist items have shipped (`#1`, `#2`, `#4`, `#5`, `#6`, `#7`, `#8`, `#9` [`generated_at` + UTC timestamps], `#10`, `#11` [`.json.gz` + colocated Shape A], and `#12` [structured `truncation` without `_` prefixes]). Only item **`#3`** remains partially open (repo-level `metadata.readme_filename` & `metadata.contributing_filename` shipped in `#221`; package-level `.md`/`.rst` doc candidate fallback remains open).
 
 ## Prioritized Summary
 
-| # | Requested Addition / Schema Tightening | Priority | Observed By | Upstream Area | Status (`rosdistro#221` @ `03cc2b7f`) |
+| # | Requested Addition / Schema Tightening | Priority | Observed By | Upstream Area | Status (`extended_cache_refactor` @ `72162247`) |
 |---|---|---|---|---|---|
 | 1 | Interface Definition Contents (`.msg`, `.srv`, `.action`) | **P0 — Highest Agent Impact** | Baseline, Python, Rust | Cache builder + schema | **Shipped** (`msg_definitions`, `srv_definitions`, `action_definitions`) |
 | 2 | Self-Describing Distribution Metadata (`distribution_type`, `distribution_status`, `python_version`) | **P0 — Offline Correctness** | Python, Rust | Cache builder + schema | **Shipped** (optional top-level `distribution_type`, `distribution_status`, `python_version`) |
