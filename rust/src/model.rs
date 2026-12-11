@@ -79,6 +79,7 @@ pub struct DistroCatalog {
     pub config_summary: ConfigSummary,
     pub last_updated: String,
     pub failed_repo_count: usize,
+    pub release_failure_count: usize,
     pub has_rosdep: bool,
     pub interface_definition_count: usize,
     pub launch_summary_count: usize,
@@ -245,6 +246,7 @@ pub struct PackageRecord {
     pub is_deprecated: bool,
     pub released: bool,
     pub release_version: Option<String>,
+    pub release_failure: Option<FailedReleaseInfo>,
     pub core_tier: Option<String>,
     pub plugins: Vec<PluginExport>,
     pub plugin_classes: Vec<PluginClassRecord>,
@@ -319,6 +321,16 @@ pub struct FailedRepoInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedReleaseInfo {
+    pub url: String,
+    pub version: Option<String>,
+    pub tag: Option<String>,
+    pub failed_at: String,
+    pub permanent: Option<bool>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoLinks {
     pub browse_uri: String,
     pub raw_uri: Option<String>,
@@ -347,5 +359,6 @@ pub struct RepoRecord {
     pub has_contributing: bool,
     pub readme_text: Option<String>,
     pub failed_info: Option<FailedRepoInfo>,
+    pub release_failures: BTreeMap<String, FailedReleaseInfo>,
     pub links: RepoLinks,
 }

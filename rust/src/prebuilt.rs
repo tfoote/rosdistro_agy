@@ -27,7 +27,7 @@ use crate::model::CatalogSnapshot;
 use crate::search::SearchBackend;
 use crate::search::tantivy_backend::TantivySearchBackend;
 
-pub const PREBUILT_FORMAT_VERSION: u32 = 3;
+pub const PREBUILT_FORMAT_VERSION: u32 = 4;
 const MANIFEST_FILE: &str = "manifest.json";
 const SNAPSHOT_FILE: &str = "snapshot.postcard.gz";
 const TANTIVY_DIR: &str = "tantivy";

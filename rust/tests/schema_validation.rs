@@ -82,8 +82,8 @@ fn all_invalid_fixtures_are_strictly_rejected() {
         .collect();
     files.sort();
     assert!(
-        files.len() >= 10,
-        "expected >=10 invalid fixtures, found {}",
+        files.len() >= 13,
+        "expected >=13 invalid fixtures, found {}",
         files.len()
     );
 
@@ -128,5 +128,112 @@ fn derive_extended_cache_url_handles_all_contract_patterns() {
     assert_eq!(
         derive_extended_cache_url("https://example.org/cachefile?k=v"),
         "https://example.org/cachefile-extended?k=v"
+    );
+}
+
+#[test]
+fn embedded_schema_matches_shared_uses_native_anyof_and_validates_release_failures() {
+    use rosdistro_mcp::schema::EMBEDDED_SCHEMA_JSON;
+    use serde_json::{Value, json};
+
+    let shared_schema_path = shared_fixtures_dir()
+        .parent()
+        .expect("shared dir")
+        .join("rosdistro_cache_3.schema.json");
+    let shared_text = std::fs::read_to_string(&shared_schema_path).expect("read shared schema");
+    assert_eq!(EMBEDDED_SCHEMA_JSON, shared_text);
+
+    let schema_val: Value = serde_json::from_str(EMBEDDED_SCHEMA_JSON).expect("parse schema");
+    let defs = schema_val["$defs"].as_object().expect("$defs object");
+    for (def_name, prop_name, ref_target) in [
+        (
+            "repository_entry",
+            "distribution",
+            "#/$defs/distribution_repository",
+        ),
+        (
+            "repository_entry",
+            "metadata",
+            "#/$defs/repository_metadata",
+        ),
+        (
+            "repository_entry",
+            "source_failure",
+            "#/$defs/failed_repo_entry",
+        ),
+        (
+            "package_entry",
+            "release",
+            "#/$defs/release_package_resources",
+        ),
+        (
+            "package_entry",
+            "source",
+            "#/$defs/source_package_resources",
+        ),
+        (
+            "distribution_repository",
+            "doc",
+            "#/$defs/doc_repository_spec",
+        ),
+        (
+            "distribution_repository",
+            "release",
+            "#/$defs/release_repository_spec",
+        ),
+        (
+            "distribution_repository",
+            "source",
+            "#/$defs/source_repository_spec",
+        ),
+    ] {
+        let prop = &defs[def_name]["properties"][prop_name];
+        assert!(
+            prop.get("oneOf").is_none(),
+            "{def_name}.{prop_name} still uses oneOf"
+        );
+        assert_eq!(
+            prop["anyOf"],
+            json!([{"$ref": ref_target}, {"type": "null"}]),
+            "{def_name}.{prop_name} anyOf mismatch"
+        );
+    }
+
+    fn has_key(v: &Value, key: &str) -> bool {
+        match v {
+            Value::Object(map) => {
+                map.contains_key(key) || map.values().any(|child| has_key(child, key))
+            }
+            Value::Array(arr) => arr.iter().any(|child| has_key(child, key)),
+            _ => false,
+        }
+    }
+    assert!(
+        !has_key(&schema_val, "oneOf"),
+        "embedded Format 3 schema should not contain oneOf"
+    );
+
+    let validator = CacheSchemaValidator::load(None).expect("load embedded schema");
+    let raw = std::fs::read(shared_fixtures_dir().join("rolling-extended-cache.json")).unwrap();
+    let mut cache_val = parse_format3_cache_bytes(&raw, "rolling-extended-cache.json").unwrap();
+    cache_val["repositories"]["rel_fail_only"] = json!({
+        "release_failures": {
+            "minimal_pkg": {
+                "url": "https://github.com/example/rel-release.git",
+                "failed_at": "2026-12-11T00:00:00Z"
+            }
+        }
+    });
+    validator
+        .validate(&cache_val, "minimal_release_failure")
+        .expect("minimal release_failures entry must pass schema validation");
+
+    cache_val["repositories"]["rel_fail_only"]["release_failures"]["minimal_pkg"]["extra_field"] =
+        json!(true);
+    assert!(
+        validator
+            .validate(&cache_val, "bad_release_failure_extra")
+            .is_err(),
+        "unknown field inside failed_release_entry must fail validation"
     );
 }
