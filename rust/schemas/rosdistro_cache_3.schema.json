@@ -305,7 +305,7 @@
       "type": "object",
       "properties": {
         "distribution": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/distribution_repository"
             },
@@ -315,7 +315,7 @@
           ]
         },
         "metadata": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/repository_metadata"
             },
@@ -334,7 +334,7 @@
           }
         },
         "source_failure": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/failed_repo_entry"
             },
@@ -342,6 +342,15 @@
               "type": "null"
             }
           ]
+        },
+        "release_failures": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/failed_release_entry"
+          }
         }
       },
       "additionalProperties": false
@@ -423,7 +432,7 @@
       "type": "object",
       "properties": {
         "release": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/release_package_resources"
             },
@@ -433,7 +442,7 @@
           ]
         },
         "source": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/source_package_resources"
             },
@@ -476,6 +485,44 @@
           "type": "string"
         },
         "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "permanent": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "url",
+        "failed_at"
+      ],
+      "additionalProperties": false
+    },
+    "failed_release_entry": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tag": {
           "type": [
             "string",
             "null"
@@ -633,7 +680,7 @@
       "type": "object",
       "properties": {
         "doc": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/doc_repository_spec"
             },
@@ -643,7 +690,7 @@
           ]
         },
         "release": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/release_repository_spec"
             },
@@ -653,7 +700,7 @@
           ]
         },
         "source": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/source_repository_spec"
             },

@@ -558,6 +558,9 @@ def _assert_package_matches_golden(actual: dict[str, Any], g: dict[str, Any], pk
     assert actual["is_deprecated"] == g["is_deprecated"]
     assert actual["released"] == g["released"]
     assert actual["release_version"] == g["release_version"]
+    assert actual["release_failure"] == g["release_failure"], (
+        f"{pkg_name} release_failure mismatch: {actual['release_failure']} != {g['release_failure']}"
+    )
     assert actual["core_tier"] == g["core_tier"], f"{pkg_name} core_tier mismatch: {actual['core_tier']} != {g['core_tier']}"
     assert actual["plugins"] == g["plugins"]
     assert actual["plugin_classes"] == g["plugin_classes"], (
@@ -643,6 +646,9 @@ async def suite_http_conformance(server_cmd: str, fixtures_dir: Path, schema_pat
                     assert d_info["package_count"] == gd["package_count"], f"{d_name} pkg count mismatch"
                     assert d_info["repo_count"] == gd["repo_count"], f"{d_name} repo count mismatch"
                     assert d_info["failed_repo_count"] == gd["failed_repo_count"], f"{d_name} failed repo count mismatch"
+                    assert d_info["release_failure_count"] == gd["release_failure_count"], (
+                        f"{d_name} release_failure_count mismatch"
+                    )
                     assert d_info["has_rosdep"] == gd["has_rosdep"], f"{d_name} has_rosdep mismatch"
                     assert d_info["rosdep_key_count"] == gd["rosdep_key_count"], f"{d_name} rosdep_key_count mismatch"
                     assert d_info["plugin_count"] == gd["plugin_count"], f"{d_name} plugin_count mismatch"
@@ -1001,19 +1007,40 @@ async def suite_http_conformance(server_cmd: str, fixtures_dir: Path, schema_pat
                 )
                 assert "some-py-pkg" in json.dumps(g_wild["resolved"])
 
-                # 7. search_repos & get_repo (including source_failure)
+                # 7. search_repos & get_repo (including source_failure & release_failures)
                 sr_nav = await call_json_tool(session, "search_repos", {"query": "navigation", "released_only": True})
-                assert any(r["name"] == "navigation2" and r["packages_count"] == 5 for r in sr_nav["results"])
+                assert any(
+                    r["name"] == "navigation2" and r["packages_count"] == 5 and r["release_failure_count"] == 0
+                    for r in sr_nav["results"]
+                )
+
+                sr_tf = await call_json_tool(session, "search_repos", {"query": "tf_tools", "distro": "rolling"})
+                assert any(
+                    r["name"] == "tf_tools" and r["failed"] is False and r["release_failure_count"] == 1
+                    for r in sr_tf["results"]
+                )
 
                 gr_nav = await call_json_tool(session, "get_repo", {"repo": "navigation2", "distro": "rolling"})
                 exp_nav = rolling_repos["navigation2"]
                 assert gr_nav["name"] == "navigation2"
                 assert gr_nav["stars"] == exp_nav["stars"]
                 assert gr_nav["links"] == exp_nav["links"]
+                assert gr_nav["release_failures"] == {}
                 assert sorted(p["name"] for p in gr_nav["packages"]) == sorted(exp_nav["packages"])
+
+                gr_tf = await call_json_tool(session, "get_repo", {"repo": "tf_tools", "distro": "rolling"})
+                assert gr_tf["failed_info"] is None
+                assert gr_tf["release_failures"] == rolling_repos["tf_tools"]["release_failures"]
+
+                gr_rel_fail = await call_json_tool(session, "get_repo", {"repo": "broken_release_repo", "distro": "rolling"})
+                assert gr_rel_fail["failed_info"] is None
+                assert gr_rel_fail["release_failures"] == rolling_repos["broken_release_repo"]["release_failures"]
+                assert gr_rel_fail["release_failures"]["broken_release_pkg"]["tag"] is None
+                assert gr_rel_fail["release_failures"]["broken_release_pkg"]["error"] is None
 
                 gr_fail = await call_json_tool(session, "get_repo", {"repo": "broken_upstream_driver", "distro": "rolling"})
                 assert gr_fail["failed_info"] == rolling_repos["broken_upstream_driver"]["failed_info"]
+                assert gr_fail["release_failures"] == {}
 
                 # 8. compare_package_distros
                 cmp_exp = await call_json_tool(session, "compare_package_distros", {"package": "mppi_experimental_controller"})

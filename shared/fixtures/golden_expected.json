@@ -744,6 +744,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "3.1.0-1",
           "released": true,
           "repo": "apriltag_ros",
@@ -843,6 +844,7 @@
           "package_path": "camera_calibration",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "3.0.0-1",
           "released": true,
           "repo": "image_pipeline",
@@ -931,6 +933,7 @@
           "package_path": "controller_interface",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.1.0-1",
           "released": true,
           "repo": "ros2_control",
@@ -1015,6 +1018,7 @@
           "package_path": "desktop",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.10.0-1",
           "released": true,
           "repo": "variants",
@@ -1095,6 +1099,7 @@
           "package_path": "desktop_full",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.10.0-1",
           "released": true,
           "repo": "variants",
@@ -1201,6 +1206,7 @@
               "tag": "controller_interface"
             }
           ],
+          "release_failure": null,
           "release_version": "4.1.0-1",
           "released": true,
           "repo": "ros2_control",
@@ -1287,6 +1293,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": null,
           "released": false,
           "repo": "fmt1_bridge_utils",
@@ -1401,6 +1408,7 @@
           "package_path": "geometry_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.2.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -1499,6 +1507,7 @@
             }
           ],
           "plugins": [],
+          "release_failure": null,
           "release_version": "3.0.0-1",
           "released": true,
           "repo": "image_pipeline",
@@ -1583,6 +1592,14 @@
           "package_path": "legacy_tf_bridge",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": {
+            "error": "Release tag not found on remote repository",
+            "failed_at": "2026-11-30T23:07:00Z",
+            "permanent": true,
+            "tag": "release/humble/legacy_tf_bridge/0.32.0-1",
+            "url": "https://github.com/ros2-gbp/geometry2-release.git",
+            "version": "0.32.0-1"
+          },
           "release_version": "0.32.0-1",
           "released": true,
           "repo": "tf_tools",
@@ -1710,6 +1727,7 @@
           "package_path": "nav2_bringup",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.2.0-1",
           "released": true,
           "repo": "navigation2",
@@ -1811,6 +1829,7 @@
           "package_path": "nav2_bt_navigator",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.2.0-1",
           "released": true,
           "repo": "navigation2",
@@ -1919,6 +1938,7 @@
           "package_path": "nav2_core",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.2.0-1",
           "released": true,
           "repo": "navigation2",
@@ -2053,6 +2073,7 @@
           "package_path": "nav2_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.2.0-1",
           "released": true,
           "repo": "navigation2",
@@ -2171,6 +2192,7 @@
               "tag": "nav2_core"
             }
           ],
+          "release_failure": null,
           "release_version": "1.2.0-1",
           "released": true,
           "repo": "navigation2",
@@ -2309,6 +2331,7 @@
           "package_path": "nav_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.2.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -2409,6 +2432,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": null,
           "released": false,
           "repo": "doc_only_perception",
@@ -2516,6 +2540,7 @@
           "package_path": "rclcpp",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "21.0.0-1",
           "released": true,
           "repo": "rclcpp",
@@ -2604,6 +2629,7 @@
           "package_path": "rclpy",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "5.0.0-1",
           "released": true,
           "repo": "rclpy",
@@ -2686,6 +2712,7 @@
           "package_path": "ros_base",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.10.0-1",
           "released": true,
           "repo": "variants",
@@ -2768,6 +2795,7 @@
           "package_path": "ros_core",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.10.0-1",
           "released": true,
           "repo": "variants",
@@ -2900,6 +2928,7 @@
           "package_path": "sensor_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.2.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -3057,6 +3086,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "2.7.0-1",
           "released": true,
           "repo": "slam_toolbox",
@@ -3174,6 +3204,7 @@
           "package_path": "std_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.2.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -3268,6 +3299,7 @@
           "package_path": "tf2_ros",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.32.0-1",
           "released": true,
           "repo": "tf_tools",
@@ -3355,6 +3387,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.4.0-1",
           "released": true,
           "repo": "vendor_lidar_sdk",
@@ -3364,7 +3397,8 @@
       },
       "plugin_count": 3,
       "python_version": 3,
-      "repo_count": 15,
+      "release_failure_count": 2,
+      "repo_count": 16,
       "repos": {
         "apriltag_ros": {
           "description": "ROS 2 wrapper for AprilTag 3 visual fiducial detector",
@@ -3382,6 +3416,7 @@
             "apriltag_ros"
           ],
           "ref": "11111111617072696c7461675f726f73aaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 410,
           "status": "maintained",
@@ -3395,6 +3430,38 @@
           "uri": "https://gitlab.com/ros-perception/apriltag_ros.git",
           "vcs_type": "git",
           "version": "humble"
+        },
+        "broken_release_repo": {
+          "description": null,
+          "failed_info": null,
+          "has_contributing": false,
+          "has_readme": false,
+          "last_commit_time": null,
+          "last_update_time": null,
+          "links": {
+            "browse_uri": "https://github.com/example-broken/broken_release_repo-release/tree/release/humble/broken_release_pkg/0.5.0-1",
+            "raw_uri": "https://raw.githubusercontent.com/example-broken/broken_release_repo-release/release/humble/broken_release_pkg/0.5.0-1"
+          },
+          "name": "broken_release_repo",
+          "packages": [],
+          "ref": null,
+          "release_failures": {
+            "broken_release_pkg": {
+              "error": null,
+              "failed_at": "2026-11-30T23:08:00Z",
+              "permanent": false,
+              "tag": null,
+              "url": "https://github.com/example-broken/broken_release_repo-release.git",
+              "version": "0.5.0-1"
+            }
+          },
+          "released": true,
+          "stars": null,
+          "status": "unmaintained",
+          "tags": [],
+          "uri": "https://github.com/example-broken/broken_release_repo-release.git",
+          "vcs_type": "git",
+          "version": "release/humble/broken_release_pkg/0.5.0-1"
         },
         "broken_upstream_driver": {
           "description": null,
@@ -3416,6 +3483,7 @@
           "name": "broken_upstream_driver",
           "packages": [],
           "ref": null,
+          "release_failures": {},
           "released": false,
           "stars": null,
           "status": "end-of-life",
@@ -3443,6 +3511,7 @@
             "std_msgs"
           ],
           "ref": "11111111636f6d6d6f6e5f696e74657266616365",
+          "release_failures": {},
           "released": true,
           "stars": 510,
           "status": "maintained",
@@ -3471,6 +3540,7 @@
             "pointcloud_to_laserscan"
           ],
           "ref": "11111111646f635f6f6e6c795f70657263657074",
+          "release_failures": {},
           "released": false,
           "stars": 310,
           "status": "maintained",
@@ -3504,6 +3574,7 @@
           "name": "flaky_teleop_repo",
           "packages": [],
           "ref": null,
+          "release_failures": {},
           "released": false,
           "stars": null,
           "status": "maintained",
@@ -3528,6 +3599,7 @@
             "fmt1_bridge_utils"
           ],
           "ref": "11111111666d74315f6272696467655f7574696c",
+          "release_failures": {},
           "released": false,
           "stars": null,
           "status": "developed",
@@ -3553,6 +3625,7 @@
             "image_proc"
           ],
           "ref": "11111111696d6167655f706970656c696e65aaaa",
+          "release_failures": {},
           "released": true,
           "stars": 880,
           "status": "maintained",
@@ -3586,6 +3659,7 @@
             "nav2_planner"
           ],
           "ref": "111111116e617669676174696f6e32aaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 3100,
           "status": "maintained",
@@ -3615,6 +3689,7 @@
             "rclcpp"
           ],
           "ref": "1111111172636c637070aaaaaaaaaaaaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 950,
           "status": "maintained",
@@ -3643,6 +3718,7 @@
             "rclpy"
           ],
           "ref": "1111111172636c7079aaaaaaaaaaaaaaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 620,
           "status": "maintained",
@@ -3672,6 +3748,7 @@
             "diff_drive_controller"
           ],
           "ref": "11111111726f73325f636f6e74726f6caaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 1450,
           "status": "maintained",
@@ -3701,6 +3778,7 @@
             "slam_toolbox"
           ],
           "ref": "11111111736c616d5f746f6f6c626f78aaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 2400,
           "status": "maintained",
@@ -3731,6 +3809,16 @@
             "tf2_ros"
           ],
           "ref": "1111111174665f746f6f6c73aaaaaaaaaaaaaaaa",
+          "release_failures": {
+            "legacy_tf_bridge": {
+              "error": "Release tag not found on remote repository",
+              "failed_at": "2026-11-30T23:07:00Z",
+              "permanent": true,
+              "tag": "release/humble/legacy_tf_bridge/0.32.0-1",
+              "url": "https://github.com/ros2-gbp/geometry2-release.git",
+              "version": "0.32.0-1"
+            }
+          },
           "released": true,
           "stars": 490,
           "status": "maintained",
@@ -3762,6 +3850,7 @@
             "ros_core"
           ],
           "ref": "1111111176617269616e7473aaaaaaaaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 180,
           "status": "maintained",
@@ -3790,6 +3879,7 @@
             "vendor_lidar_driver"
           ],
           "ref": null,
+          "release_failures": {},
           "released": true,
           "stars": null,
           "status": "maintained",
@@ -4345,6 +4435,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.0.0-1",
           "released": true,
           "repo": "iron_legacy_pkg",
@@ -4354,6 +4445,7 @@
       },
       "plugin_count": 0,
       "python_version": 3,
+      "release_failure_count": 0,
       "repo_count": 1,
       "repos": {
         "iron_legacy_pkg": {
@@ -4372,6 +4464,7 @@
             "iron_legacy_pkg"
           ],
           "ref": "ffffffffffffffffffffffffffffffffffffffff",
+          "release_failures": {},
           "released": true,
           "stars": 5,
           "status": "end-of-life",
@@ -5117,6 +5210,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "3.2.0-1",
           "released": true,
           "repo": "apriltag_ros",
@@ -5216,6 +5310,7 @@
           "package_path": "camera_calibration",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "3.1.0-1",
           "released": true,
           "repo": "image_pipeline",
@@ -5304,6 +5399,7 @@
           "package_path": "controller_interface",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.2.0-1",
           "released": true,
           "repo": "ros2_control",
@@ -5388,6 +5484,7 @@
           "package_path": "desktop",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.11.0-1",
           "released": true,
           "repo": "variants",
@@ -5468,6 +5565,7 @@
           "package_path": "desktop_full",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.11.0-1",
           "released": true,
           "repo": "variants",
@@ -5574,6 +5672,7 @@
               "tag": "controller_interface"
             }
           ],
+          "release_failure": null,
           "release_version": "4.2.0-1",
           "released": true,
           "repo": "ros2_control",
@@ -5660,6 +5759,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": null,
           "released": false,
           "repo": "fmt1_bridge_utils",
@@ -5774,6 +5874,7 @@
           "package_path": "geometry_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.3.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -5872,6 +5973,7 @@
             }
           ],
           "plugins": [],
+          "release_failure": null,
           "release_version": "3.1.0-1",
           "released": true,
           "repo": "image_pipeline",
@@ -5956,6 +6058,14 @@
           "package_path": "legacy_tf_bridge",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": {
+            "error": "Release tag not found on remote repository",
+            "failed_at": "2026-11-30T23:07:00Z",
+            "permanent": true,
+            "tag": "release/jazzy/legacy_tf_bridge/0.33.0-1",
+            "url": "https://github.com/ros2-gbp/geometry2-release.git",
+            "version": "0.33.0-1"
+          },
           "release_version": "0.33.0-1",
           "released": true,
           "repo": "tf_tools",
@@ -6083,6 +6193,7 @@
           "package_path": "nav2_bringup",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.3.0-1",
           "released": true,
           "repo": "navigation2",
@@ -6184,6 +6295,7 @@
           "package_path": "nav2_bt_navigator",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.3.0-1",
           "released": true,
           "repo": "navigation2",
@@ -6292,6 +6404,7 @@
           "package_path": "nav2_core",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.3.0-1",
           "released": true,
           "repo": "navigation2",
@@ -6426,6 +6539,7 @@
           "package_path": "nav2_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.3.0-1",
           "released": true,
           "repo": "navigation2",
@@ -6544,6 +6658,7 @@
               "tag": "nav2_core"
             }
           ],
+          "release_failure": null,
           "release_version": "1.3.0-1",
           "released": true,
           "repo": "navigation2",
@@ -6682,6 +6797,7 @@
           "package_path": "nav_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.3.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -6782,6 +6898,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": null,
           "released": false,
           "repo": "doc_only_perception",
@@ -6889,6 +7006,7 @@
           "package_path": "rclcpp",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "21.1.0-1",
           "released": true,
           "repo": "rclcpp",
@@ -6977,6 +7095,7 @@
           "package_path": "rclpy",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "5.1.0-1",
           "released": true,
           "repo": "rclpy",
@@ -7059,6 +7178,7 @@
           "package_path": "ros_base",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.11.0-1",
           "released": true,
           "repo": "variants",
@@ -7141,6 +7261,7 @@
           "package_path": "ros_core",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.11.0-1",
           "released": true,
           "repo": "variants",
@@ -7273,6 +7394,7 @@
           "package_path": "sensor_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.3.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -7430,6 +7552,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "2.8.0-1",
           "released": true,
           "repo": "slam_toolbox",
@@ -7547,6 +7670,7 @@
           "package_path": "std_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.3.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -7641,6 +7765,7 @@
           "package_path": "tf2_ros",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.33.0-1",
           "released": true,
           "repo": "tf_tools",
@@ -7728,6 +7853,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.5.0-1",
           "released": true,
           "repo": "vendor_lidar_sdk",
@@ -7737,7 +7863,8 @@
       },
       "plugin_count": 3,
       "python_version": 3,
-      "repo_count": 15,
+      "release_failure_count": 2,
+      "repo_count": 16,
       "repos": {
         "apriltag_ros": {
           "description": "ROS 2 wrapper for AprilTag 3 visual fiducial detector",
@@ -7755,6 +7882,7 @@
             "apriltag_ros"
           ],
           "ref": "22222222617072696c7461675f726f73aaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 410,
           "status": "maintained",
@@ -7768,6 +7896,38 @@
           "uri": "https://gitlab.com/ros-perception/apriltag_ros.git",
           "vcs_type": "git",
           "version": "jazzy"
+        },
+        "broken_release_repo": {
+          "description": null,
+          "failed_info": null,
+          "has_contributing": false,
+          "has_readme": false,
+          "last_commit_time": null,
+          "last_update_time": null,
+          "links": {
+            "browse_uri": "https://github.com/example-broken/broken_release_repo-release/tree/release/jazzy/broken_release_pkg/0.6.0-1",
+            "raw_uri": "https://raw.githubusercontent.com/example-broken/broken_release_repo-release/release/jazzy/broken_release_pkg/0.6.0-1"
+          },
+          "name": "broken_release_repo",
+          "packages": [],
+          "ref": null,
+          "release_failures": {
+            "broken_release_pkg": {
+              "error": null,
+              "failed_at": "2026-11-30T23:08:00Z",
+              "permanent": false,
+              "tag": null,
+              "url": "https://github.com/example-broken/broken_release_repo-release.git",
+              "version": "0.6.0-1"
+            }
+          },
+          "released": true,
+          "stars": null,
+          "status": "unmaintained",
+          "tags": [],
+          "uri": "https://github.com/example-broken/broken_release_repo-release.git",
+          "vcs_type": "git",
+          "version": "release/jazzy/broken_release_pkg/0.6.0-1"
         },
         "broken_upstream_driver": {
           "description": null,
@@ -7789,6 +7949,7 @@
           "name": "broken_upstream_driver",
           "packages": [],
           "ref": null,
+          "release_failures": {},
           "released": false,
           "stars": null,
           "status": "end-of-life",
@@ -7816,6 +7977,7 @@
             "std_msgs"
           ],
           "ref": "22222222636f6d6d6f6e5f696e74657266616365",
+          "release_failures": {},
           "released": true,
           "stars": 510,
           "status": "maintained",
@@ -7844,6 +8006,7 @@
             "pointcloud_to_laserscan"
           ],
           "ref": "22222222646f635f6f6e6c795f70657263657074",
+          "release_failures": {},
           "released": false,
           "stars": 310,
           "status": "maintained",
@@ -7877,6 +8040,7 @@
           "name": "flaky_teleop_repo",
           "packages": [],
           "ref": null,
+          "release_failures": {},
           "released": false,
           "stars": null,
           "status": "maintained",
@@ -7901,6 +8065,7 @@
             "fmt1_bridge_utils"
           ],
           "ref": "22222222666d74315f6272696467655f7574696c",
+          "release_failures": {},
           "released": false,
           "stars": null,
           "status": "developed",
@@ -7926,6 +8091,7 @@
             "image_proc"
           ],
           "ref": "22222222696d6167655f706970656c696e65aaaa",
+          "release_failures": {},
           "released": true,
           "stars": 880,
           "status": "maintained",
@@ -7959,6 +8125,7 @@
             "nav2_planner"
           ],
           "ref": "222222226e617669676174696f6e32aaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 3100,
           "status": "maintained",
@@ -7988,6 +8155,7 @@
             "rclcpp"
           ],
           "ref": "2222222272636c637070aaaaaaaaaaaaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 950,
           "status": "maintained",
@@ -8016,6 +8184,7 @@
             "rclpy"
           ],
           "ref": "2222222272636c7079aaaaaaaaaaaaaaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 620,
           "status": "maintained",
@@ -8045,6 +8214,7 @@
             "diff_drive_controller"
           ],
           "ref": "22222222726f73325f636f6e74726f6caaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 1450,
           "status": "maintained",
@@ -8074,6 +8244,7 @@
             "slam_toolbox"
           ],
           "ref": "22222222736c616d5f746f6f6c626f78aaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 2400,
           "status": "maintained",
@@ -8104,6 +8275,16 @@
             "tf2_ros"
           ],
           "ref": "2222222274665f746f6f6c73aaaaaaaaaaaaaaaa",
+          "release_failures": {
+            "legacy_tf_bridge": {
+              "error": "Release tag not found on remote repository",
+              "failed_at": "2026-11-30T23:07:00Z",
+              "permanent": true,
+              "tag": "release/jazzy/legacy_tf_bridge/0.33.0-1",
+              "url": "https://github.com/ros2-gbp/geometry2-release.git",
+              "version": "0.33.0-1"
+            }
+          },
           "released": true,
           "stars": 490,
           "status": "developed",
@@ -8135,6 +8316,7 @@
             "ros_core"
           ],
           "ref": "2222222276617269616e7473aaaaaaaaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 180,
           "status": "maintained",
@@ -8163,6 +8345,7 @@
             "vendor_lidar_driver"
           ],
           "ref": null,
+          "release_failures": {},
           "released": true,
           "stars": null,
           "status": "maintained",
@@ -8723,6 +8906,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.0.0-1",
           "released": true,
           "repo": "roscpp_noetic_pkg",
@@ -8732,6 +8916,7 @@
       },
       "plugin_count": 0,
       "python_version": 3,
+      "release_failure_count": 0,
       "repo_count": 1,
       "repos": {
         "roscpp_noetic_pkg": {
@@ -8750,6 +8935,7 @@
             "roscpp_noetic_pkg"
           ],
           "ref": "ffffffffffffffffffffffffffffffffffffffff",
+          "release_failures": {},
           "released": true,
           "stars": 5,
           "status": "end-of-life",
@@ -9495,6 +9681,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "3.3.0-1",
           "released": true,
           "repo": "apriltag_ros",
@@ -9594,6 +9781,7 @@
           "package_path": "camera_calibration",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "3.2.0-1",
           "released": true,
           "repo": "image_pipeline",
@@ -9682,6 +9870,7 @@
           "package_path": "controller_interface",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.3.0-1",
           "released": true,
           "repo": "ros2_control",
@@ -9766,6 +9955,7 @@
           "package_path": "desktop",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.12.0-1",
           "released": true,
           "repo": "variants",
@@ -9846,6 +10036,7 @@
           "package_path": "desktop_full",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.12.0-1",
           "released": true,
           "repo": "variants",
@@ -9952,6 +10143,7 @@
               "tag": "controller_interface"
             }
           ],
+          "release_failure": null,
           "release_version": "4.3.0-1",
           "released": true,
           "repo": "ros2_control",
@@ -10038,6 +10230,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": null,
           "released": false,
           "repo": "fmt1_bridge_utils",
@@ -10153,6 +10346,7 @@
           "package_path": "geometry_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.4.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -10251,6 +10445,7 @@
             }
           ],
           "plugins": [],
+          "release_failure": null,
           "release_version": "3.2.0-1",
           "released": true,
           "repo": "image_pipeline",
@@ -10335,6 +10530,14 @@
           "package_path": "legacy_tf_bridge",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": {
+            "error": "Release tag not found on remote repository",
+            "failed_at": "2026-11-30T23:07:00Z",
+            "permanent": true,
+            "tag": "release/rolling/legacy_tf_bridge/0.34.0-1",
+            "url": "https://github.com/ros2-gbp/geometry2-release.git",
+            "version": "0.34.0-1"
+          },
           "release_version": "0.34.0-1",
           "released": true,
           "repo": "tf_tools",
@@ -10432,6 +10635,7 @@
             }
           ],
           "plugins": [],
+          "release_failure": null,
           "release_version": null,
           "released": false,
           "repo": "rolling_experimental",
@@ -10559,6 +10763,7 @@
           "package_path": "nav2_bringup",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.4.0-1",
           "released": true,
           "repo": "navigation2",
@@ -10660,6 +10865,7 @@
           "package_path": "nav2_bt_navigator",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.4.0-1",
           "released": true,
           "repo": "navigation2",
@@ -10769,6 +10975,7 @@
           "package_path": "nav2_core",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.4.0-1",
           "released": true,
           "repo": "navigation2",
@@ -10903,6 +11110,7 @@
           "package_path": "nav2_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.4.0-1",
           "released": true,
           "repo": "navigation2",
@@ -11021,6 +11229,7 @@
               "tag": "nav2_core"
             }
           ],
+          "release_failure": null,
           "release_version": "1.4.0-1",
           "released": true,
           "repo": "navigation2",
@@ -11159,6 +11368,7 @@
           "package_path": "nav_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.4.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -11259,6 +11469,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": null,
           "released": false,
           "repo": "doc_only_perception",
@@ -11367,6 +11578,7 @@
           "package_path": "rclcpp",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "21.2.0-1",
           "released": true,
           "repo": "rclcpp",
@@ -11455,6 +11667,7 @@
           "package_path": "rclpy",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "5.2.0-1",
           "released": true,
           "repo": "rclpy",
@@ -11537,6 +11750,7 @@
           "package_path": "ros_base",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.12.0-1",
           "released": true,
           "repo": "variants",
@@ -11619,6 +11833,7 @@
           "package_path": "ros_core",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.12.0-1",
           "released": true,
           "repo": "variants",
@@ -11751,6 +11966,7 @@
           "package_path": "sensor_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.4.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -11908,6 +12124,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "2.9.0-1",
           "released": true,
           "repo": "slam_toolbox",
@@ -12025,6 +12242,7 @@
           "package_path": "std_msgs",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "4.4.0-1",
           "released": true,
           "repo": "common_interfaces",
@@ -12119,6 +12337,7 @@
           "package_path": "tf2_ros",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "0.34.0-1",
           "released": true,
           "repo": "tf_tools",
@@ -12206,6 +12425,7 @@
           "package_path": "",
           "plugin_classes": [],
           "plugins": [],
+          "release_failure": null,
           "release_version": "1.6.0-1",
           "released": true,
           "repo": "vendor_lidar_sdk",
@@ -12215,7 +12435,8 @@
       },
       "plugin_count": 4,
       "python_version": 3,
-      "repo_count": 16,
+      "release_failure_count": 2,
+      "repo_count": 17,
       "repos": {
         "apriltag_ros": {
           "description": "ROS 2 wrapper for AprilTag 3 visual fiducial detector",
@@ -12233,6 +12454,7 @@
             "apriltag_ros"
           ],
           "ref": "33333333617072696c7461675f726f73aaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 410,
           "status": "maintained",
@@ -12246,6 +12468,38 @@
           "uri": "https://gitlab.com/ros-perception/apriltag_ros.git",
           "vcs_type": "git",
           "version": "main"
+        },
+        "broken_release_repo": {
+          "description": null,
+          "failed_info": null,
+          "has_contributing": false,
+          "has_readme": false,
+          "last_commit_time": null,
+          "last_update_time": null,
+          "links": {
+            "browse_uri": "https://github.com/example-broken/broken_release_repo-release/tree/release/rolling/broken_release_pkg/0.7.0-1",
+            "raw_uri": "https://raw.githubusercontent.com/example-broken/broken_release_repo-release/release/rolling/broken_release_pkg/0.7.0-1"
+          },
+          "name": "broken_release_repo",
+          "packages": [],
+          "ref": null,
+          "release_failures": {
+            "broken_release_pkg": {
+              "error": null,
+              "failed_at": "2026-11-30T23:08:00Z",
+              "permanent": false,
+              "tag": null,
+              "url": "https://github.com/example-broken/broken_release_repo-release.git",
+              "version": "0.7.0-1"
+            }
+          },
+          "released": true,
+          "stars": null,
+          "status": "unmaintained",
+          "tags": [],
+          "uri": "https://github.com/example-broken/broken_release_repo-release.git",
+          "vcs_type": "git",
+          "version": "release/rolling/broken_release_pkg/0.7.0-1"
         },
         "broken_upstream_driver": {
           "description": null,
@@ -12267,6 +12521,7 @@
           "name": "broken_upstream_driver",
           "packages": [],
           "ref": null,
+          "release_failures": {},
           "released": false,
           "stars": null,
           "status": "end-of-life",
@@ -12294,6 +12549,7 @@
             "std_msgs"
           ],
           "ref": "33333333636f6d6d6f6e5f696e74657266616365",
+          "release_failures": {},
           "released": true,
           "stars": 510,
           "status": "maintained",
@@ -12322,6 +12578,7 @@
             "pointcloud_to_laserscan"
           ],
           "ref": "33333333646f635f6f6e6c795f70657263657074",
+          "release_failures": {},
           "released": false,
           "stars": 310,
           "status": "maintained",
@@ -12355,6 +12612,7 @@
           "name": "flaky_teleop_repo",
           "packages": [],
           "ref": null,
+          "release_failures": {},
           "released": false,
           "stars": null,
           "status": "maintained",
@@ -12379,6 +12637,7 @@
             "fmt1_bridge_utils"
           ],
           "ref": "33333333666d74315f6272696467655f7574696c",
+          "release_failures": {},
           "released": false,
           "stars": null,
           "status": "developed",
@@ -12404,6 +12663,7 @@
             "image_proc"
           ],
           "ref": "33333333696d6167655f706970656c696e65aaaa",
+          "release_failures": {},
           "released": true,
           "stars": 880,
           "status": "maintained",
@@ -12437,6 +12697,7 @@
             "nav2_planner"
           ],
           "ref": "333333336e617669676174696f6e32aaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 3100,
           "status": "maintained",
@@ -12466,6 +12727,7 @@
             "rclcpp"
           ],
           "ref": "3333333372636c637070aaaaaaaaaaaaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 950,
           "status": "maintained",
@@ -12494,6 +12756,7 @@
             "rclpy"
           ],
           "ref": "3333333372636c7079aaaaaaaaaaaaaaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 620,
           "status": "maintained",
@@ -12522,6 +12785,7 @@
             "mppi_experimental_controller"
           ],
           "ref": "33333333726f6c6c696e675f6578706572696d65",
+          "release_failures": {},
           "released": false,
           "stars": 75,
           "status": "developed",
@@ -12552,6 +12816,7 @@
             "diff_drive_controller"
           ],
           "ref": "33333333726f73325f636f6e74726f6caaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 1450,
           "status": "maintained",
@@ -12581,6 +12846,7 @@
             "slam_toolbox"
           ],
           "ref": "33333333736c616d5f746f6f6c626f78aaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 2400,
           "status": "maintained",
@@ -12611,6 +12877,16 @@
             "tf2_ros"
           ],
           "ref": "3333333374665f746f6f6c73aaaaaaaaaaaaaaaa",
+          "release_failures": {
+            "legacy_tf_bridge": {
+              "error": "Release tag not found on remote repository",
+              "failed_at": "2026-11-30T23:07:00Z",
+              "permanent": true,
+              "tag": "release/rolling/legacy_tf_bridge/0.34.0-1",
+              "url": "https://github.com/ros2-gbp/geometry2-release.git",
+              "version": "0.34.0-1"
+            }
+          },
           "released": true,
           "stars": 490,
           "status": "developed",
@@ -12642,6 +12918,7 @@
             "ros_core"
           ],
           "ref": "3333333376617269616e7473aaaaaaaaaaaaaaaa",
+          "release_failures": {},
           "released": true,
           "stars": 180,
           "status": "maintained",
@@ -12670,6 +12947,7 @@
             "vendor_lidar_driver"
           ],
           "ref": null,
+          "release_failures": {},
           "released": true,
           "stars": null,
           "status": "maintained",
