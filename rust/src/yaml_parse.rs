@@ -4,7 +4,7 @@ use serde_saphyr::options::{DuplicateKeyPolicy, MergeKeyPolicy};
 
 /// Parses a ROS distro index file (`index-v4.yaml`, or v2/v3 index YAML) into `serde_json::Value`.
 ///
-/// Format 3 extended caches are strictly JSON / Zstd-JSON (see `crate::cache_format`) and MUST NOT
+/// Format 3 extended caches are strictly JSON / gzip-JSON (see `crate::cache_format`) and MUST NOT
 /// be routed through this YAML parser.
 pub fn parse_index_yaml(raw: &[u8], label: &str) -> Result<Value> {
     let text = std::str::from_utf8(raw)

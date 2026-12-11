@@ -8,8 +8,8 @@ This repository contains **two independent, contract-identical implementations**
 
 ## Key Documents
 
-- **[`COMPARISON.md`](COMPARISON.md)** — Independent v2 forensic audit, 5-suite conformance parity, 3,000-package `.json.zst` benchmark results (including v1 `.yaml.gz` vs. v2 `.json.zst` evolution), side-by-side search quality analysis, and production recommendation.
-- **[`DECISIONS.md`](DECISIONS.md)** — Master architectural decision log (`DEC-BASE-*`, `DEC-M0-*`, `DEC-PY-001..015`, `DEC-RS-001..016`) and cross-implementation divergence review callouts.
+- **[`COMPARISON.md`](COMPARISON.md)** — Independent audit, 5-suite conformance parity, 3,000-package `.json.gz` benchmark results, side-by-side search quality analysis, and production recommendation.
+- **[`DECISIONS.md`](DECISIONS.md)** — Master architectural decision log (`DEC-BASE-*`, `DEC-M0-*`, `DEC-PY-*`, `DEC-RS-*`) and cross-implementation divergence review callouts.
 - **[`V3_CACHE_WISHLIST.md`](V3_CACHE_WISHLIST.md)** — Upstream `rosdistro#209` / `rosdistro#221` wishlist tracking (11 of 12 items shipped; only package-level `.md`/`.rst` doc fallback remains open).
 - **[`shared/mcp_contract.md`](shared/mcp_contract.md)** — Single source of truth for CLI flags, Format 3 extraction, pagination, HTTP ops, and the 13-tool / 7-resource / 3-prompt MCP surface.
 
@@ -20,7 +20,7 @@ This repository contains **two independent, contract-identical implementations**
 ```text
 distro_mcp/
 ├── README.md                              # This guide
-├── COMPARISON.md                          # Independent v2 audit & 3,000-pkg .json.zst comparison
+├── COMPARISON.md                          # Independent audit & 3,000-pkg .json.gz comparison
 ├── DECISIONS.md                           # Master architecture & implementation decision log
 ├── V3_CACHE_WISHLIST.md                   # Upstream rosdistro#209 status & remaining requests
 ├── shared/
@@ -39,8 +39,8 @@ distro_mcp/
 └── python/                                # Python implementation (mcp 2.x + Starlette/Uvicorn + SQLite FTS5 + catkin_pkg + stdlib gzip)
     ├── pyproject.toml
     ├── Dockerfile / .dockerignore
-    ├── src/rosdistro_mcp/                 # 14 modules (5,874 LOC) + bundled schema
-    └── tests/                             # 7 pytest suites (22 total tests)
+    ├── src/rosdistro_mcp/                 # 14 modules (6,040 LOC) + bundled schema
+    └── tests/                             # 7 pytest suites (23 total tests)
 ```
 
 ---
@@ -72,7 +72,7 @@ Both servers expose the exact same surface:
 ### Build Release Binary
 ```bash
 cargo build --release --manifest-path rust/Cargo.toml
-# Binary: rust/target/release/rosdistro-mcp (23.5 MiB stripped, libc/libm/libgcc_s only)
+# Binary: rust/target/release/rosdistro-mcp (22.7 MiB stripped, libc/libm/libgcc_s only)
 ```
 
 ### Strict Schema Validation (`--validate-only`)
@@ -87,7 +87,7 @@ cargo build --release --manifest-path rust/Cargo.toml
 
 ### Prebuild & Instant Mmap Startup (`--prebuild` / `--prebuilt-path`)
 ```bash
-# 1. Validate, ingest, and write compact Prebuilt Format V2 directory (postcard+zstd + 5 mmap Tantivy indexes/distro)
+# 1. Validate, ingest, and write compact Prebuilt Format V3 directory (postcard+gzip + 5 mmap Tantivy indexes/distro)
 ./rust/target/release/rosdistro-mcp \
   --prebuild \
   --cache-dir shared/fixtures \
@@ -185,7 +185,7 @@ python/.venv/bin/rosdistro-mcp \
 
 ### Native Test Suites
 ```bash
-# Python unit & E2E tests (22 tests)
+# Python unit & E2E tests (23 tests)
 python/.venv/bin/pytest -v python/tests
 
 # Rust unit & integration tests (15 tests) + strict zero-warning check

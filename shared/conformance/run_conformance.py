@@ -683,7 +683,7 @@ async def suite_http_conformance(server_cmd: str, fixtures_dir: Path, schema_pat
                 assert "python3-numpy" in rclpy_deps["system"]
                 assert "python-enum34" not in rclpy_deps["system"]
 
-                # 3. get_package_docs (structured _truncation, NO sentinel line!)
+                # 3. get_package_docs (structured truncation, NO sentinel line!)
                 docs_default = await call_json_tool(session, "get_package_docs", {"package": "slam_toolbox"})
                 assert docs_default["readme"]["present"] is True
                 assert docs_default["readme"]["truncated"] is True
@@ -987,7 +987,7 @@ async def suite_http_conformance(server_cmd: str, fixtures_dir: Path, schema_pat
                 )
                 assert "some-py-pkg" in json.dumps(g_wild["resolved"])
 
-                # 7. search_repos & get_repo (including failed_source_repos)
+                # 7. search_repos & get_repo (including source_failure)
                 sr_nav = await call_json_tool(session, "search_repos", {"query": "navigation", "released_only": True})
                 assert any(r["name"] == "navigation2" and r["packages_count"] == 5 for r in sr_nav["results"])
 
