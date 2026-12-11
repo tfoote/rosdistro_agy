@@ -172,6 +172,24 @@ fn handles_colocated_edge_cases_ignored_repos_moved_packages_filenames_and_versi
                     "srv_files": ["srv/ShouldBeIgnoredFromRelease.srv"]
                 }
             }
+        },
+        "release_failures": {
+            "moved_pkg": {
+                "url": "https://github.com/org/z_old_repo-release.git",
+                "version": "3.0.0-1",
+                "failed_at": "2026-12-11T02:00:00Z",
+                "permanent": true,
+                "error": "invalid package.xml in release tag"
+            }
+        }
+    });
+    val["repositories"]["only_release_failure_repo"] = serde_json::json!({
+        "release_failures": {
+            "orphan_release_pkg": {
+                "url": "https://github.com/org/orphan-release.git",
+                "tag": "release/rolling/orphan_release_pkg/0.1.0-1",
+                "failed_at": "2026-12-11T01:02:03Z"
+            }
         }
     });
     val["repositories"]["legacy_underscore_ignore_repo"] = serde_json::json!({
@@ -246,6 +264,37 @@ fn handles_colocated_edge_cases_ignored_repos_moved_packages_filenames_and_versi
     let moved_repo = catalog.get_repo("a_new_repo").unwrap();
     assert!(moved_repo.failed_info.is_some());
     assert!(moved_repo.git_ref.is_some());
+    let moved_rf = moved
+        .release_failure
+        .as_ref()
+        .expect("cross-repo release_failure propagated to moved_pkg");
+    assert_eq!(
+        moved_rf.url,
+        "https://github.com/org/z_old_repo-release.git"
+    );
+    assert_eq!(moved_rf.tag, None);
+    assert_eq!(moved_rf.permanent, Some(true));
+
+    let rel_only_repo = catalog
+        .get_repo("only_release_failure_repo")
+        .expect("release_failures-only repo present");
+    assert_eq!(
+        rel_only_repo.uri,
+        "https://github.com/org/orphan-release.git"
+    );
+    assert_eq!(
+        rel_only_repo.version,
+        "release/rolling/orphan_release_pkg/0.1.0-1"
+    );
+    assert!(!rel_only_repo.released);
+    assert!(rel_only_repo.failed_info.is_none());
+    let orphan_rf = rel_only_repo
+        .release_failures
+        .get("orphan_release_pkg")
+        .expect("orphan_release_pkg entry");
+    assert_eq!(orphan_rf.version, None);
+    assert_eq!(orphan_rf.permanent, None);
+    assert_eq!(orphan_rf.error, None);
 
     // Empty generated_at must fail fast instead of falling back to repo last_update_time
     let mut empty_gen = val.clone();

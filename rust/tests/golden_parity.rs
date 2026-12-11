@@ -104,6 +104,11 @@ async fn full_golden_parity_via_index_v4_all_distros() {
             "{distro_name} failed_repo_count mismatch"
         );
         assert_eq!(
+            actual_d.release_failure_count as u64,
+            gd["release_failure_count"].as_u64().unwrap(),
+            "{distro_name} release_failure_count mismatch"
+        );
+        assert_eq!(
             actual_d.has_rosdep,
             gd["has_rosdep"].as_bool().unwrap(),
             "{distro_name} has_rosdep mismatch"
@@ -153,6 +158,7 @@ async fn full_golden_parity_via_index_v4_all_distros() {
                 "is_deprecated",
                 "released",
                 "release_version",
+                "release_failure",
                 "core_tier",
                 "plugins",
                 "plugin_classes",
@@ -264,6 +270,7 @@ async fn full_golden_parity_via_index_v4_all_distros() {
                 "has_readme",
                 "has_contributing",
                 "failed_info",
+                "release_failures",
                 "links",
             ] {
                 assert_eq!(

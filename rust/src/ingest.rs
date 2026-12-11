@@ -26,8 +26,8 @@ use url::Url;
 
 use crate::cache_format::{check_format3_extension, parse_format3_cache_bytes};
 use crate::model::{
-    CORE_TIER_PRIORITY, CatalogSnapshot, ConfigSummary, DistroCatalog, FailedRepoInfo,
-    FlatInterfaceRecord, FlatPluginRecord, InterfaceEntry, LaunchInterfaceEntry,
+    CORE_TIER_PRIORITY, CatalogSnapshot, ConfigSummary, DistroCatalog, FailedReleaseInfo,
+    FailedRepoInfo, FlatInterfaceRecord, FlatPluginRecord, InterfaceEntry, LaunchInterfaceEntry,
     PackageDependencies, PackageDocContents, PackageDocsSummary, PackageInterfaces, PackageLinks,
     PackageRecord, PackageStatusOverride, RepoLinks, RepoMetadataSnapshot, RepoRecord,
     RosdepRecord,
@@ -1014,6 +1014,8 @@ pub fn build_distro_catalog(cache_json: &Value, meta: &DistroMeta) -> Result<Dis
     let mut raw_pkg_builders: BTreeMap<String, RawPackageDraft> = BTreeMap::new();
     let mut repo_map: BTreeMap<String, RepoRecord> = BTreeMap::new();
     let mut failed_repo_count: usize = 0;
+    let mut release_failure_count: usize = 0;
+    let mut all_release_failures_by_pkg: BTreeMap<String, FailedReleaseInfo> = BTreeMap::new();
 
     for repo_name in repo_names {
         let Some(repo_entry) = repositories.get(&repo_name).and_then(Value::as_object) else {
@@ -1036,6 +1038,30 @@ pub fn build_distro_catalog(cache_json: &Value, meta: &DistroMeta) -> Result<Dis
         if failed_info.is_some() {
             failed_repo_count += 1;
         }
+
+        let mut release_failures: BTreeMap<String, FailedReleaseInfo> = BTreeMap::new();
+        if let Some(rf_map) = repo_entry
+            .get("release_failures")
+            .and_then(Value::as_object)
+        {
+            for (fp_name, fp_val) in rf_map {
+                if let Some(fobj) = fp_val.as_object() {
+                    let info = FailedReleaseInfo {
+                        url: json_str(fobj, "url").unwrap_or_default(),
+                        version: json_str(fobj, "version"),
+                        tag: json_str(fobj, "tag"),
+                        failed_at: json_str(fobj, "failed_at").unwrap_or_default(),
+                        permanent: fobj.get("permanent").and_then(Value::as_bool),
+                        error: json_str(fobj, "error"),
+                    };
+                    all_release_failures_by_pkg
+                        .entry(fp_name.clone())
+                        .or_insert_with(|| info.clone());
+                    release_failures.insert(fp_name.clone(), info);
+                }
+            }
+        }
+        release_failure_count += release_failures.len();
 
         let src_spec = r_spec.and_then(|s| s.get("source").and_then(Value::as_object));
         let doc_spec = r_spec.and_then(|s| s.get("doc").and_then(Value::as_object));
@@ -1066,6 +1092,8 @@ pub fn build_distro_catalog(cache_json: &Value, meta: &DistroMeta) -> Result<Dis
             )
         } else if let Some(finfo) = &failed_info {
             (finfo.url.clone(), "git".to_string())
+        } else if let Some(first_rf) = release_failures.values().next() {
+            (first_rf.url.clone(), "git".to_string())
         } else {
             (String::new(), "git".to_string())
         };
@@ -1122,6 +1150,12 @@ pub fn build_distro_catalog(cache_json: &Value, meta: &DistroMeta) -> Result<Dis
             }
         } else if let Some(finfo) = &failed_info {
             finfo.version.clone().unwrap_or_else(|| "HEAD".to_string())
+        } else if let Some(first_rf) = release_failures.values().next() {
+            first_rf
+                .tag
+                .clone()
+                .or_else(|| first_rf.version.clone())
+                .unwrap_or_else(|| "HEAD".to_string())
         } else {
             git_ref.clone().unwrap_or_else(|| "HEAD".to_string())
         };
@@ -1437,6 +1471,7 @@ pub fn build_distro_catalog(cache_json: &Value, meta: &DistroMeta) -> Result<Dis
                 has_contributing: repo_contributing.is_some(),
                 readme_text: repo_readme,
                 failed_info,
+                release_failures,
                 links: RepoLinks {
                     browse_uri: repo_urls.repo_browse_uri,
                     raw_uri: repo_urls.repo_raw_uri,
@@ -1714,6 +1749,12 @@ pub fn build_distro_catalog(cache_json: &Value, meta: &DistroMeta) -> Result<Dis
             contributing_raw_uri,
         };
 
+        let release_failure = repo_map
+            .get(&draft.repo_name)
+            .and_then(|r| r.release_failures.get(&pkg_name))
+            .or_else(|| all_release_failures_by_pkg.get(&pkg_name))
+            .cloned();
+
         let idx = packages.len();
         package_index.insert(pkg_name.clone(), idx);
         packages.push(PackageRecord {
@@ -1732,6 +1773,7 @@ pub fn build_distro_catalog(cache_json: &Value, meta: &DistroMeta) -> Result<Dis
             is_deprecated: draft.parsed.is_deprecated,
             released: draft.released,
             release_version: draft.release_version,
+            release_failure,
             core_tier: None,
             plugins: draft.parsed.plugins,
             plugin_classes: draft.plugin_classes,
@@ -1885,6 +1927,7 @@ pub fn build_distro_catalog(cache_json: &Value, meta: &DistroMeta) -> Result<Dis
         config_summary,
         last_updated,
         failed_repo_count,
+        release_failure_count,
         has_rosdep,
         interface_definition_count,
         launch_summary_count,

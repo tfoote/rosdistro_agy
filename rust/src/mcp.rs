@@ -308,7 +308,7 @@ struct SearchReposArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct GetRepoArgs {
-    /// Exact repository name from the distribution catalog (including `source_failure`-only repos).
+    /// Exact repository name from the distribution catalog (including `source_failure`-only or `release_failures`-only repos).
     repo: String,
     /// Target ROS distribution name (defaults to `rolling` if loaded).
     #[serde(default)]
@@ -541,6 +541,7 @@ pub fn build_list_distros_json(snapshot: &CatalogSnapshot) -> Value {
                 "package_count": d.packages.len(),
                 "repo_count": d.repos.len(),
                 "failed_repo_count": d.failed_repo_count,
+                "release_failure_count": d.release_failure_count,
                 "has_rosdep": d.has_rosdep,
                 "rosdep_key_count": d.rosdeps.len(),
                 "plugin_count": d.plugin_classes.len(),
@@ -576,6 +577,7 @@ pub fn build_get_package_json(pkg: &PackageRecord) -> Value {
         "is_deprecated": pkg.is_deprecated,
         "released": pkg.released,
         "release_version": pkg.release_version,
+        "release_failure": pkg.release_failure,
         "core_tier": pkg.core_tier,
         "plugins": pkg.plugins,
         "plugin_classes": pkg.plugin_classes,
@@ -629,6 +631,7 @@ pub fn build_get_repo_json(distro: &DistroCatalog, repo: &RepoRecord) -> Value {
         "has_readme": repo.has_readme,
         "has_contributing": repo.has_contributing,
         "failed_info": repo.failed_info,
+        "release_failures": repo.release_failures,
         "links": repo.links,
     })
 }
@@ -1187,6 +1190,7 @@ fn handle_search_repos(
                 "packages_count": r.packages.len(),
                 "packages": r.packages,
                 "failed": r.failed_info.is_some(),
+                "release_failure_count": r.release_failures.len(),
                 "score": hit.score,
             })
         })
