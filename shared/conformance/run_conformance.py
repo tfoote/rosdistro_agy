@@ -38,8 +38,9 @@ import tempfile
 import threading
 import time
 from typing import IO, Any
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, build_opener
 
-import httpx
 from mcp import MCPError
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -204,6 +205,26 @@ def stop_server_proc(proc: subprocess.Popen[str], out_f: IO[str], err_f: IO[str]
         err_f.close()
 
 
+_LOCAL_HTTP_OPENER = build_opener(ProxyHandler({}))
+
+
+def _http_get_sync(url: str, timeout: float = 2.0) -> tuple[int, str]:
+    try:
+        with _LOCAL_HTTP_OPENER.open(url, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            body = resp.read().decode("utf-8", errors="replace")
+            return int(status), body
+    except HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        exc.close()
+        return int(exc.code), body
+
+
+async def _http_get_json(url: str, timeout: float = 2.0) -> tuple[int, Any]:
+    status, body = await asyncio.to_thread(_http_get_sync, url, timeout)
+    return status, json.loads(body)
+
+
 async def wait_for_readyz(
     port: int,
     proc: subprocess.Popen[str],
@@ -214,21 +235,20 @@ async def wait_for_readyz(
     deadline = time.monotonic() + timeout
     url = f"http://127.0.0.1:{port}/readyz"
     last_err: str | None = None
-    async with httpx.AsyncClient(timeout=2.0) as client:
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                stdout, stderr = read_proc_logs(out_f, err_f)
-                raise AssertionError(
-                    f"Server exited early with code {proc.returncode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
-                )
-            try:
-                resp = await client.get(url)
-                if resp.status_code == 200:
-                    return resp.json()
-                last_err = f"HTTP {resp.status_code}: {resp.text}"
-            except Exception as exc:  # noqa: BLE001
-                last_err = repr(exc)
-            await asyncio.sleep(0.15)
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            stdout, stderr = read_proc_logs(out_f, err_f)
+            raise AssertionError(
+                f"Server exited early with code {proc.returncode}.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+            )
+        try:
+            status, body = await asyncio.to_thread(_http_get_sync, url, 2.0)
+            if status == 200:
+                return json.loads(body)
+            last_err = f"HTTP {status}: {body}"
+        except Exception as exc:  # noqa: BLE001
+            last_err = repr(exc)
+        await asyncio.sleep(0.15)
     stdout, stderr = read_proc_logs(out_f, err_f)
     raise AssertionError(
         f"Timed out waiting for {url} (last error: {last_err})\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
@@ -604,10 +624,9 @@ async def suite_http_conformance(server_cmd: str, fixtures_dir: Path, schema_pat
         assert ready["last_refresh_status"] == "ok"
         assert ready["last_refresh_error"] is None
 
-        async with httpx.AsyncClient(timeout=5.0) as hc:
-            hz = await hc.get(f"http://127.0.0.1:{port}/healthz")
-            assert hz.status_code == 200
-            assert hz.json() == {"status": "ok"}
+        hz_status, hz_json = await _http_get_json(f"http://127.0.0.1:{port}/healthz", timeout=5.0)
+        assert hz_status == 200
+        assert hz_json == {"status": "ok"}
 
         async with streamable_http_client(f"http://127.0.0.1:{port}/mcp") as (read_stream, write_stream):
             async with ClientSession(read_stream, write_stream) as session:
@@ -1358,14 +1377,12 @@ async def suite_index_and_hot_reload(server_cmd: str, fixtures_dir: Path, schema
 
             deadline = time.monotonic() + 6.0
             reloaded = None
-            async with httpx.AsyncClient(timeout=2.0) as hc:
-                while time.monotonic() < deadline:
-                    r = await hc.get(f"http://127.0.0.1:{port}/readyz")
-                    data = r.json()
-                    if data["snapshot_generation"] > gen1:
-                        reloaded = data
-                        break
-                    await asyncio.sleep(0.2)
+            while time.monotonic() < deadline:
+                _, data = await _http_get_json(f"http://127.0.0.1:{port}/readyz", timeout=2.0)
+                if data["snapshot_generation"] > gen1:
+                    reloaded = data
+                    break
+                await asyncio.sleep(0.2)
             assert reloaded is not None, "Server did not hot-reload within 6s after mock cache update"
             assert reloaded["last_refresh_status"] == "ok"
             assert reloaded["last_refresh_error"] is None
@@ -1402,15 +1419,13 @@ async def suite_index_and_hot_reload(server_cmd: str, fixtures_dir: Path, schema
 
             deadline_err = time.monotonic() + 6.0
             err_ready = None
-            async with httpx.AsyncClient(timeout=2.0) as hc:
-                while time.monotonic() < deadline_err:
-                    r = await hc.get(f"http://127.0.0.1:{port}/readyz")
-                    assert r.status_code == 200, f"/readyz must stay HTTP 200 on bad reload, got {r.status_code}"
-                    data = r.json()
-                    if data["last_refresh_status"] == "error":
-                        err_ready = data
-                        break
-                    await asyncio.sleep(0.2)
+            while time.monotonic() < deadline_err:
+                r_status, data = await _http_get_json(f"http://127.0.0.1:{port}/readyz", timeout=2.0)
+                assert r_status == 200, f"/readyz must stay HTTP 200 on bad reload, got {r_status}"
+                if data["last_refresh_status"] == "error":
+                    err_ready = data
+                    break
+                await asyncio.sleep(0.2)
             assert err_ready is not None, "Expected last_refresh_status=='error' after corrupt cache reload"
             assert err_ready["last_refresh_error"], "Expected non-empty last_refresh_error"
             assert err_ready["snapshot_generation"] == gen2
