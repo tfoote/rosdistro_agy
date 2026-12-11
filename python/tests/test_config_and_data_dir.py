@@ -106,13 +106,25 @@ def test_layered_config_precedence_and_profiles(tmp_path: Path) -> None:
     assert cfg_def.refresh_interval == DEFAULT_REFRESH_INTERVAL
 
 
-def test_source_fingerprint_isolates_forks() -> None:
+def test_source_fingerprint_isolates_forks(tmp_path: Path) -> None:
     sha = SchemaValidator().schema_sha256
     a1 = parse_args(["--index-url", "https://example.com/fork-a/index-v4.yaml", "--distros", "jazzy,humble"], env={})
     a2 = parse_args(["--index-url", "https://example.com/fork-a/index-v4.yaml", "--distros", "humble, jazzy"], env={})
     b1 = parse_args(["--index-url", "https://example.com/fork-b/index-v4.yaml", "--distros", "humble,jazzy"], env={})
     assert a1.source_fingerprint(sha) == a2.source_fingerprint(sha)
     assert a1.source_fingerprint(sha) != b1.source_fingerprint(sha)
+
+    # Fingerprint remains stable after deleting leaf cache_dir under a symlinked ancestor
+    real_parent = tmp_path / "real_parent"
+    link_parent = tmp_path / "link_parent"
+    leaf_real = real_parent / "src_cache"
+    leaf_real.mkdir(parents=True)
+    link_parent.symlink_to(real_parent, target_is_directory=True)
+    cfg = parse_args(["--cache-dir", str(link_parent / "src_cache"), "--distros", "rolling"], env={})
+    fp_before = cfg.source_fingerprint(sha)
+    shutil.rmtree(leaf_real)
+    fp_after = cfg.source_fingerprint(sha)
+    assert fp_before == fp_after
 
 
 def test_data_dir_persists_prebuilt_and_boots_offline(fixtures_dir: Path, tmp_path: Path) -> None:

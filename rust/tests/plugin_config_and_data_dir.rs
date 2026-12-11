@@ -97,19 +97,24 @@ fn cli_resolve_honors_precedence_and_ignores_placeholders() {
         "offline",
     ])
     .expect("parse offline");
-    let res_offline = cli_offline.resolve_with_env_lookup(|_| None).expect("resolve");
+    let res_offline = cli_offline
+        .resolve_with_env_lookup(|_| None)
+        .expect("resolve");
     assert_eq!(res_offline.active_profile.as_deref(), Some("offline"));
     assert_eq!(res_offline.index_url, None);
-    assert_eq!(res_offline.cache_dir, Some(tmp.path().join("./local_caches")));
+    assert_eq!(
+        res_offline.cache_dir,
+        Some(tmp.path().join("./local_caches"))
+    );
     assert_eq!(res_offline.distros.as_deref(), Some("rolling"));
     assert_eq!(res_offline.refresh_interval, 0);
 
     // 3. Env ROSDISTRO_INDEX_URL overrides config.json
     let res_env = cli
         .resolve_with_env_lookup(|k| match k {
-            "ROSDISTRO_INDEX_URL" => {
-                Some("https://raw.githubusercontent.com/override/rosdistro/main/index-v4.yaml".into())
-            }
+            "ROSDISTRO_INDEX_URL" => Some(
+                "https://raw.githubusercontent.com/override/rosdistro/main/index-v4.yaml".into(),
+            ),
             "ROSDISTRO_MCP_DISTROS" => Some("rolling".into()),
             "ROSDISTRO_MCP_REFRESH_INTERVAL" => Some("120".into()),
             _ => None,
@@ -158,7 +163,9 @@ fn cli_resolve_honors_precedence_and_ignores_placeholders() {
 
     // 6. Plain defaults without config or env
     let cli_default = Cli::try_parse_from(["rosdistro-mcp"]).expect("parse default");
-    let res_default = cli_default.resolve_with_env_lookup(|_| None).expect("resolve default");
+    let res_default = cli_default
+        .resolve_with_env_lookup(|_| None)
+        .expect("resolve default");
     assert_eq!(
         res_default.effective_index_url().as_deref(),
         Some(DEFAULT_INDEX_URL)
@@ -213,6 +220,38 @@ fn source_fingerprint_isolates_forks_and_distros() {
         fork_a.source_fingerprint(sha),
         fork_b.source_fingerprint(sha)
     );
+
+    // Fingerprint for a local cache_dir must remain stable when the leaf directory is deleted,
+    // even when an ancestor is a symlink (mirrors macOS `/var -> /private/var` & Windows short paths).
+    #[cfg(unix)]
+    {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let real_parent = tmp.path().join("real_parent");
+        let link_parent = tmp.path().join("link_parent");
+        let leaf_real = real_parent.join("src_cache");
+        std::fs::create_dir_all(&leaf_real).expect("mkdir leaf");
+        std::os::unix::fs::symlink(&real_parent, &link_parent).expect("symlink parent");
+
+        let via_link = link_parent.join("src_cache");
+        let cfg = Cli::try_parse_from([
+            "rosdistro-mcp",
+            "--cache-dir",
+            via_link.to_str().unwrap(),
+            "--distros",
+            "rolling",
+        ])
+        .unwrap()
+        .resolve_with_env_lookup(|_| None)
+        .unwrap();
+        let fp_existing = cfg.source_fingerprint(sha);
+
+        std::fs::remove_dir_all(&leaf_real).expect("delete leaf");
+        let fp_deleted = cfg.source_fingerprint(sha);
+        assert_eq!(
+            fp_existing, fp_deleted,
+            "source_fingerprint must stay stable after deleting cache_dir under symlinked ancestor"
+        );
+    }
 }
 
 #[tokio::test]
