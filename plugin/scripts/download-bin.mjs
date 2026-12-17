@@ -17,7 +17,7 @@
  *
  * Fetches prebuilt cross-platform Rust binaries from `tfoote/rosdistro_agy` (or a custom
  * manifest/mirror), verifies SHA-256 strictly before extracting, and caches the executable
- * inside `${PLUGIN_DATA}/bin/rosdistro-mcp-<version>(.exe)`.
+ * inside `${PLUGIN_DATA}/bin/` (or `${CLAUDE_PLUGIN_DATA}/bin/`) as `rosdistro-mcp-<version>(.exe)`.
  *
  * All diagnostics go strictly to `stderr` so MCP `stdio` JSON-RPC framing on `stdout` is untouched.
  */
@@ -76,7 +76,7 @@ async function fetchBuffer(urlStr, { allowLocalHttp = false, timeoutMs = 60000 }
     const res = await fetch(urlStr, {
       redirect: "follow",
       signal: controller.signal,
-      headers: { "User-Agent": `ros-distro-antigravity-plugin/${PLUGIN_VERSION}` },
+      headers: { "User-Agent": `ros-distro-plugin/${PLUGIN_VERSION}` },
     });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} ${res.statusText} fetching ${urlStr}`);

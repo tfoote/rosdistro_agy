@@ -71,7 +71,7 @@ jobs:
         run: pytest -v python/tests
 
   conformance-and-plugin:
-    name: Black-Box Conformance & Antigravity Plugin E2E
+    name: Black-Box Conformance & Plugin E2E
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -109,7 +109,7 @@ jobs:
           python/.venv/bin/python shared/conformance/run_conformance.py \
             --server-cmd python/.venv/bin/rosdistro-mcp
 
-      - name: Run Antigravity plugin E2E integration test
+      - name: Run Antigravity & Claude Code plugin E2E integration tests
         run: node shared/conformance/test_plugin_integration.mjs
 
   docker:

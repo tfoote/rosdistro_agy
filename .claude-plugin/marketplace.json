@@ -1,0 +1,35 @@
+{
+  "name": "rosdistro-mcp",
+  "owner": {
+    "name": "ROS Infrastructure"
+  },
+  "metadata": {
+    "description": "ROS Distro Format 3 Extended Cache MCP plugin for Claude Code.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "ros-distro",
+      "source": "./claude-plugin",
+      "description": "Discover, inspect, and pull packages, interfaces (.msg/.srv/.action), launch summaries, pluginlib extensions, and rosdep dependencies from ROS distributions or custom rosdistro forks.",
+      "version": "0.1.0",
+      "author": {
+        "name": "ROS Infrastructure",
+        "url": "https://ros.org"
+      },
+      "homepage": "https://index.ros.org",
+      "repository": "https://github.com/tfoote/rosdistro_agy",
+      "license": "Apache-2.0",
+      "keywords": [
+        "ros",
+        "ros2",
+        "robotics",
+        "rosdistro",
+        "packages",
+        "interfaces",
+        "mcp"
+      ],
+      "category": "development"
+    }
+  ]
+}

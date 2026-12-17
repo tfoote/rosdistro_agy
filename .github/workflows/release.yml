@@ -1,4 +1,4 @@
-name: Release Prebuilt Binaries & Antigravity Plugin
+name: Release Prebuilt Binaries & Plugins
 
 on:
   push:
@@ -60,11 +60,33 @@ jobs:
           cargo_version = cargo["package"]["version"]
           plugin = json.loads(Path("plugin/plugin.json").read_text(encoding="utf-8"))
           plugin_version = plugin["version"]
-
-          if cargo_version != plugin_version:
+          claude_plugin = json.loads(
+              Path("claude-plugin/.claude-plugin/plugin.json").read_text(encoding="utf-8")
+          )
+          claude_plugin_version = claude_plugin["version"]
+          marketplace = json.loads(
+              Path(".claude-plugin/marketplace.json").read_text(encoding="utf-8")
+          )
+          marketplace_meta_version = marketplace.get("metadata", {}).get("version")
+          marketplace_plugins = [
+              p for p in marketplace.get("plugins", []) if p.get("name") == claude_plugin["name"]
+          ]
+          if not marketplace_plugins:
               raise SystemExit(
-                  f"Version mismatch: rust/Cargo.toml ({cargo_version}) != plugin/plugin.json ({plugin_version})"
+                  f"Plugin '{claude_plugin['name']}' missing from .claude-plugin/marketplace.json"
               )
+          marketplace_plugin_version = marketplace_plugins[0].get("version")
+
+          versions = {
+              "rust/Cargo.toml": cargo_version,
+              "plugin/plugin.json": plugin_version,
+              "claude-plugin/.claude-plugin/plugin.json": claude_plugin_version,
+              ".claude-plugin/marketplace.json (metadata.version)": marketplace_meta_version,
+              ".claude-plugin/marketplace.json (plugins[].version)": marketplace_plugin_version,
+          }
+          if len(set(versions.values())) != 1:
+              details = ", ".join(f"{k}={v}" for k, v in versions.items())
+              raise SystemExit(f"Version mismatch across manifests: {details}")
 
           event = os.environ["EVENT_NAME"]
           if event == "push":
@@ -434,7 +456,7 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
-      - name: Generate release manifest, Antigravity plugin zip, and SHA256SUMS.txt
+      - name: Generate release manifest, plugin zips, and SHA256SUMS.txt
         shell: python3 {0}
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -528,6 +550,49 @@ jobs:
               zi.external_attr = (stat.S_IFREG | 0o644) << 16
               zf.writestr(zi, manifest_bytes)
 
+          # Build self-contained Claude Code plugin zip (preserving .claude-plugin/ and .mcp.json)
+          # with embedded release-manifest.json for offline-first SHA-256 verification.
+          claude_plugin_root = Path("claude-plugin")
+          claude_zip_name = f"ros-distro-claude-plugin-{tag}.zip"
+          claude_zip_path = out_dir / claude_zip_name
+          ignored_names = {".DS_Store", ".git", "__pycache__"}
+
+          with zipfile.ZipFile(claude_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              packed_files = set()
+              for file_path in sorted(claude_plugin_root.rglob("*")):
+                  if not file_path.is_file():
+                      continue
+                  rel = file_path.relative_to(claude_plugin_root).as_posix()
+                  if any(p in ignored_names for p in rel.split("/")) or rel.endswith(".pyc"):
+                      continue
+                  zi = zipfile.ZipInfo(rel, date_time=fixed_dt)
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  mode = 0o755 if rel.startswith("scripts/") else 0o644
+                  zi.external_attr = (stat.S_IFREG | mode) << 16
+                  zf.writestr(zi, file_path.read_bytes())
+                  packed_files.add(rel)
+
+              zi = zipfile.ZipInfo("release-manifest.json", date_time=fixed_dt)
+              zi.compress_type = zipfile.ZIP_DEFLATED
+              zi.external_attr = (stat.S_IFREG | 0o644) << 16
+              zf.writestr(zi, manifest_bytes)
+              packed_files.add("release-manifest.json")
+
+              required_claude_files = {
+                  ".claude-plugin/plugin.json",
+                  ".mcp.json",
+                  "hooks/hooks.json",
+                  "agents/ros-architect.md",
+                  "scripts/launch-mcp.mjs",
+                  "scripts/session-start.mjs",
+                  "release-manifest.json",
+              }
+              missing_claude = sorted(required_claude_files - packed_files)
+              if missing_claude:
+                  raise SystemExit(
+                      f"Claude Code plugin zip missing required files: {missing_claude}"
+                  )
+
           # Write consolidated SHA256SUMS.txt covering all downloadable release assets
           checksum_lines = []
           for f in sorted(out_dir.iterdir()):
@@ -553,7 +618,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
-          name: "ROS Distro MCP & Antigravity Plugin ${{ needs.prepare.outputs.tag }}"
+          name: "ROS Distro MCP & Agent Plugins ${{ needs.prepare.outputs.tag }}"
           prerelease: ${{ needs.prepare.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           files: release-dist/*
