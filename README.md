@@ -41,13 +41,22 @@ distro_mcp/
 │   ├── Dockerfile / .dockerignore
 │   ├── src/rosdistro_mcp/                 # 14 modules + bundled schema
 │   └── tests/                             # 8 pytest suites
-└── plugin/                                # External/open-source Google Antigravity plugin (`ros-distro`)
-    ├── plugin.json / mcp.json / mcp_config.json
-    ├── README.md / assets/logo.svg
-    ├── rules/AGENTS.md                    # Always-on ROS discovery routing guardrail
+├── .claude-plugin/
+│   └── marketplace.json                   # Claude Code plugin marketplace catalog (`rosdistro-mcp`)
+├── plugin/                                # External/open-source Google Antigravity plugin (`ros-distro`)
+│   ├── plugin.json / mcp.json / mcp_config.json
+│   ├── README.md / assets/logo.svg
+│   ├── rules/AGENTS.md                    # Always-on ROS discovery routing guardrail
+│   ├── agents/ros-architect.md            # Specialized ROS ecosystem architect subagent
+│   ├── skills/                            # ros-discover, ros-compose, ros-pull-module, ros-configure-fork
+│   └── scripts/                           # Zero-dep Node.js stdio launcher (`launch-mcp.mjs`) & fork configurator (`configure.mjs`)
+└── claude-plugin/                         # External/open-source Claude Code plugin (`ros-distro`)
+    ├── .claude-plugin/plugin.json / .mcp.json
+    ├── README.md / LICENSE
+    ├── hooks/hooks.json                   # SessionStart hook injecting ROS discovery routing guidance
     ├── agents/ros-architect.md            # Specialized ROS ecosystem architect subagent
     ├── skills/                            # ros-discover, ros-compose, ros-pull-module, ros-configure-fork
-    └── scripts/                           # Zero-dep Node.js stdio launcher (`launch-mcp.mjs`) & fork configurator (`configure.mjs`)
+    └── scripts/                           # Shared zero-dep Node.js launcher/configurator + SessionStart hook script
 ```
 
 ---
@@ -72,18 +81,36 @@ node plugin/scripts/configure.mjs set \
   --distros humble,jazzy
 node plugin/scripts/configure.mjs validate
 
-# Run the plugin end-to-end integration test
+# Run both Antigravity and Claude Code plugin end-to-end integration tests
 node shared/conformance/test_plugin_integration.mjs
 ```
 
+## Claude Code Plugin Quickstart (`claude-plugin/`)
+
+The [`claude-plugin/`](claude-plugin/README.md) directory (indexed by [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json)) packages `rosdistro-mcp` as a self-contained **Claude Code** plugin with the exact same local `stdio` MCP server, SHA-256-verified binary auto-download, per-fork index caching in `${CLAUDE_PLUGIN_DATA}`, `SessionStart` routing hook, `ros-architect` subagent, and four slash-invocable robotics skills (`/ros-distro:ros-discover`, `/ros-distro:ros-compose`, `/ros-distro:ros-pull-module`, `/ros-distro:ros-configure-fork`):
+
+```bash
+# Install directly from GitHub via Claude Code's marketplace
+claude plugin marketplace add tfoote/rosdistro_agy
+claude plugin install ros-distro@rosdistro-mcp
+# (Or interactively inside Claude Code: `/plugin marketplace add tfoote/rosdistro_agy` then `/plugin install ros-distro@rosdistro-mcp`)
+
+# Or validate and test directly from a local checkout
+claude plugin validate .
+claude plugin validate ./claude-plugin
+claude --plugin-dir ./claude-plugin
+```
+
+See [`claude-plugin/README.md`](claude-plugin/README.md) for custom `rosdistro` fork profiles, offline cache directories, and troubleshooting.
+
 ### CI & Multi-Platform Release Workflows (`.github/workflows/`)
 
-- **[`.github/workflows/ci.yml`](.github/workflows/ci.yml)** — Runs Rust zero-warning checks & tests (`ubuntu-24.04`, `macos-15`, `windows-latest`), Python pytest (`3.11`, `3.13`), the 5-suite black-box conformance harness against both Rust and Python, the Antigravity plugin E2E test, and Docker build verification.
-- **[`.github/workflows/release.yml`](.github/workflows/release.yml)** — Triggered on `v*` tag pushes (or `workflow_dispatch`) to natively build, smoke-test, and checksum `rosdistro-mcp` binaries across all 6 Antigravity platforms:
+- **[`.github/workflows/ci.yml`](.github/workflows/ci.yml)** — Runs Rust zero-warning checks & tests (`ubuntu-24.04`, `macos-15`, `windows-latest`), Python pytest (`3.11`, `3.13`), the 5-suite black-box conformance harness against both Rust and Python, the Antigravity & Claude Code plugin E2E tests, and Docker build verification.
+- **[`.github/workflows/release.yml`](.github/workflows/release.yml)** — Triggered on `v*` tag pushes (or `workflow_dispatch`) to natively build, smoke-test, and checksum `rosdistro-mcp` binaries across all 6 platforms:
   - `x86_64-unknown-linux-gnu` & `aarch64-unknown-linux-gnu` (built inside `ubuntu:22.04` glibc 2.35 containers on `ubuntu-24.04` / `ubuntu-24.04-arm` for ROS 2 Humble / Jammy+ compatibility)
   - `aarch64-apple-darwin` (`macos-15`) & `x86_64-apple-darwin` (`macos-15-intel`)
   - `x86_64-pc-windows-msvc` (`windows-latest`) & `aarch64-pc-windows-msvc` (`windows-11-arm`)
-  - Publishes archives, `rosdistro-mcp-manifest.json`, `SHA256SUMS.txt`, and `ros-distro-antigravity-plugin-<tag>.zip` (with embedded pinned checksums) to GitHub Releases.
+  - Publishes archives, `rosdistro-mcp-manifest.json`, `SHA256SUMS.txt`, `ros-distro-antigravity-plugin-<tag>.zip`, and `ros-distro-claude-plugin-<tag>.zip` (both with embedded pinned checksums) to GitHub Releases.
 
 See [`plugin/README.md`](plugin/README.md) for full details on environment overrides (`ROSDISTRO_INDEX_URL`, `ROSDISTRO_MCP_CACHE_DIR`, `ROSDISTRO_MCP_DISTROS`), named fork profiles, and workspace-scoped `.agents/plugins/` installation.
 

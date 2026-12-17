@@ -14,11 +14,16 @@
 // limitations under the License.
 
 /**
- * End-to-end integration test for the `plugin/` Antigravity bundle:
- *  - Verifies manifest, MCP schemas, tool name length budget, skills, rules, agent, and logo.
- *  - Exercises `configure.mjs` (set, validate, prebuild, use, show --json, reset) with custom forks.
- *  - Exercises `launch-mcp.mjs` over real MCP stdio JSON-RPC against the Rust binary, verifying
- *    profile switching, isolated `${PLUGIN_DATA}` prebuilt caching, and `ROSDISTRO_INDEX_URL` overrides.
+ * End-to-end integration test for both the `plugin/` (Antigravity) and `claude-plugin/`
+ * (Claude Code + `.claude-plugin/marketplace.json`) bundles:
+ *  - Verifies manifests, version alignment, MCP schemas, tool name length budgets, skills,
+ *    rules/hooks, agents, logo/license, and shared script byte-for-byte parity.
+ *  - Exercises `configure.mjs` (set, validate, prebuild, use, show --json, --data-dir, reset)
+ *    and `session-start.mjs` hook output.
+ *  - Exercises `launch-mcp.mjs` over real MCP stdio JSON-RPC against the Rust binary for both
+ *    Antigravity (`PLUGIN_ROOT` / `PLUGIN_DATA`) and Claude Code (`CLAUDE_PLUGIN_ROOT` /
+ *    `CLAUDE_PLUGIN_DATA`), verifying profile switching, isolated prebuilt caching,
+ *    `ROSDISTRO_INDEX_URL` overrides, and SHA-256-verified release binary downloads.
  */
 
 import assert from "node:assert/strict";
@@ -34,9 +39,14 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const PLUGIN_DIR = path.join(REPO_ROOT, "plugin");
+const CLAUDE_PLUGIN_DIR = path.join(REPO_ROOT, "claude-plugin");
+const MARKETPLACE_PATH = path.join(REPO_ROOT, ".claude-plugin", "marketplace.json");
 const FIXTURES_DIR = path.join(REPO_ROOT, "shared", "fixtures");
 const CONFIGURE_SCRIPT = path.join(PLUGIN_DIR, "scripts", "configure.mjs");
 const LAUNCH_SCRIPT = path.join(PLUGIN_DIR, "scripts", "launch-mcp.mjs");
+const CLAUDE_CONFIGURE_SCRIPT = path.join(CLAUDE_PLUGIN_DIR, "scripts", "configure.mjs");
+const CLAUDE_LAUNCH_SCRIPT = path.join(CLAUDE_PLUGIN_DIR, "scripts", "launch-mcp.mjs");
+const CLAUDE_SESSION_START_SCRIPT = path.join(CLAUDE_PLUGIN_DIR, "scripts", "session-start.mjs");
 
 function runNode(scriptPath, args, env) {
   const res = spawnSync(process.execPath, [scriptPath, ...args], {
@@ -61,9 +71,9 @@ function runNodeAsync(scriptPath, args, env) {
   });
 }
 
-async function callStdioMcp(env, requests) {
+async function callStdioMcp(env, requests, launchScript = LAUNCH_SCRIPT) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [LAUNCH_SCRIPT], {
+    const child = spawn(process.execPath, [launchScript], {
       env: { ...process.env, ...env },
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -165,6 +175,210 @@ async function main() {
 
   assert.ok(fs.existsSync(path.join(PLUGIN_DIR, "rules", "AGENTS.md")));
   assert.ok(fs.existsSync(path.join(PLUGIN_DIR, "agents", "ros-architect.md")));
+
+  // 1b. Static Claude Code plugin & marketplace hygiene checks (mirroring `claude plugin validate --strict`)
+  const cargoToml = fs.readFileSync(path.join(REPO_ROOT, "rust", "Cargo.toml"), "utf8");
+  const cargoVersionMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
+  assert.ok(cargoVersionMatch, "expected [package].version in rust/Cargo.toml");
+  const cargoVersion = cargoVersionMatch[1];
+  assert.equal(manifest.version, cargoVersion, "plugin/plugin.json version must match rust/Cargo.toml");
+
+  assert.ok(fs.existsSync(MARKETPLACE_PATH), "missing .claude-plugin/marketplace.json");
+  const marketplace = JSON.parse(fs.readFileSync(MARKETPLACE_PATH, "utf8"));
+  assert.match(
+    marketplace.name,
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+    "marketplace name must be strict kebab-case"
+  );
+  assert.doesNotMatch(
+    marketplace.name,
+    /(claude|anthropic|official)/i,
+    "marketplace name must not use reserved Claude/Anthropic words"
+  );
+  assert.equal(
+    marketplace.$schema,
+    undefined,
+    "omit $schema in marketplace.json to avoid reserved-word validator false positives"
+  );
+  assert.ok(marketplace.owner?.name, "marketplace.owner.name is required");
+  assert.ok(marketplace.metadata?.description, "marketplace.metadata.description is required");
+  assert.equal(
+    marketplace.metadata?.version,
+    cargoVersion,
+    "marketplace.metadata.version must match rust/Cargo.toml"
+  );
+  assert.ok(Array.isArray(marketplace.plugins) && marketplace.plugins.length >= 1);
+  const marketplaceEntry = marketplace.plugins.find((p) => p.name === manifest.name);
+  assert.ok(marketplaceEntry, `marketplace must list plugin '${manifest.name}'`);
+  assert.equal(marketplaceEntry.source, "./claude-plugin");
+  assert.equal(
+    marketplaceEntry.version,
+    cargoVersion,
+    "marketplace plugin entry version must match rust/Cargo.toml"
+  );
+  assert.ok(
+    !marketplaceEntry.source.includes(".."),
+    "marketplace relative plugin source must not escape repo root"
+  );
+
+  const claudeManifestPath = path.join(CLAUDE_PLUGIN_DIR, ".claude-plugin", "plugin.json");
+  assert.ok(fs.existsSync(claudeManifestPath), `missing ${claudeManifestPath}`);
+  const claudeManifest = JSON.parse(fs.readFileSync(claudeManifestPath, "utf8"));
+  assert.equal(claudeManifest.name, manifest.name, "Claude plugin name must match Antigravity plugin");
+  assert.equal(claudeManifest.version, cargoVersion, "Claude plugin version must match rust/Cargo.toml");
+  const allowedClaudeManifestKeys = new Set([
+    "name",
+    "displayName",
+    "version",
+    "description",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "keywords",
+  ]);
+  for (const key of Object.keys(claudeManifest)) {
+    assert.ok(
+      allowedClaudeManifestKeys.has(key),
+      `unexpected or auto-discovered key '${key}' in claude-plugin/.claude-plugin/plugin.json`
+    );
+  }
+  assert.ok(fs.existsSync(path.join(CLAUDE_PLUGIN_DIR, "README.md")), "missing claude-plugin/README.md");
+  assert.ok(fs.existsSync(path.join(CLAUDE_PLUGIN_DIR, "LICENSE")), "missing claude-plugin/LICENSE");
+
+  const claudeMcp = JSON.parse(fs.readFileSync(path.join(CLAUDE_PLUGIN_DIR, ".mcp.json"), "utf8"));
+  assert.deepEqual(
+    Object.keys(claudeMcp.mcpServers),
+    Object.keys(mcpNative.mcpServers),
+    "claude-plugin/.mcp.json must declare identical server keys to Antigravity"
+  );
+  assert.equal(claudeMcp.mcpServers.ros.type, "stdio");
+  assert.equal(claudeMcp.mcpServers.ros.command, "node");
+  assert.deepEqual(claudeMcp.mcpServers.ros.args, ["${CLAUDE_PLUGIN_ROOT}/scripts/launch-mcp.mjs"]);
+  assert.equal(claudeMcp.mcpServers.ros.env?.CLAUDE_PLUGIN_ROOT, "${CLAUDE_PLUGIN_ROOT}");
+  assert.equal(claudeMcp.mcpServers.ros.env?.CLAUDE_PLUGIN_DATA, "${CLAUDE_PLUGIN_DATA}");
+  for (const serverName of Object.keys(claudeMcp.mcpServers)) {
+    const claudePrefix = `mcp__plugin_${claudeManifest.name}_${serverName}__`;
+    const longestTool = "search_system_dependencies";
+    assert.ok(
+      claudePrefix.length + longestTool.length <= 64,
+      `Claude MCP tool name "${claudePrefix}${longestTool}" exceeds 64 chars`
+    );
+  }
+
+  // Claude Code SessionStart hook schema & execution check
+  const claudeHooksPath = path.join(CLAUDE_PLUGIN_DIR, "hooks", "hooks.json");
+  assert.ok(fs.existsSync(claudeHooksPath), `missing ${claudeHooksPath}`);
+  const claudeHooks = JSON.parse(fs.readFileSync(claudeHooksPath, "utf8"));
+  assert.ok(
+    claudeHooks.hooks && Array.isArray(claudeHooks.hooks.SessionStart),
+    "hooks/hooks.json must wrap SessionStart inside top-level 'hooks' object"
+  );
+  const startHookCmd = claudeHooks.hooks.SessionStart[0]?.hooks?.[0]?.command || "";
+  assert.match(
+    startHookCmd,
+    /\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/session-start\.mjs/,
+    "SessionStart hook must invoke ${CLAUDE_PLUGIN_ROOT}/scripts/session-start.mjs"
+  );
+  const hookRun = runNode(CLAUDE_SESSION_START_SCRIPT, [], {});
+  assert.equal(hookRun.status, 0, `session-start.mjs failed: ${hookRun.stderr}`);
+  const hookPayload = JSON.parse(hookRun.stdout);
+  assert.equal(hookPayload.hookSpecificOutput?.hookEventName, "SessionStart");
+  const ctx = hookPayload.hookSpecificOutput?.additionalContext || "";
+  for (const token of [
+    "list_distros",
+    "get_interface_details",
+    "ros-discover",
+    "ros-compose",
+    "ros-pull-module",
+    "ros-configure-fork",
+    "ros-architect",
+  ]) {
+    assert.ok(ctx.includes(token), `SessionStart additionalContext missing '${token}'`);
+  }
+
+  // Claude Code subagent frontmatter hygiene (no Antigravity-only or security-ignored keys)
+  const claudeAgentText = fs.readFileSync(
+    path.join(CLAUDE_PLUGIN_DIR, "agents", "ros-architect.md"),
+    "utf8"
+  );
+  const fmMatch = claudeAgentText.match(/^---\n([\s\S]*?)\n---\n/);
+  assert.ok(fmMatch, "claude-plugin/agents/ros-architect.md missing YAML frontmatter");
+  const fmKeys = fmMatch[1]
+    .split("\n")
+    .filter((l) => l.trim() && !l.startsWith(" "))
+    .map((l) => l.split(":")[0].trim());
+  const allowedAgentKeys = new Set([
+    "name",
+    "description",
+    "model",
+    "effort",
+    "maxTurns",
+    "autoCompactWindow",
+    "tools",
+    "disallowedTools",
+    "skills",
+    "memory",
+    "background",
+    "omitClaudeMd",
+    "isolation",
+  ]);
+  for (const key of fmKeys) {
+    assert.ok(
+      allowedAgentKeys.has(key),
+      `unsupported/ignored plugin agent frontmatter key '${key}' in claude-plugin/agents/ros-architect.md`
+    );
+  }
+
+  // Skills parity between Antigravity and Claude Code
+  const agySkills = fs.readdirSync(path.join(PLUGIN_DIR, "skills")).sort();
+  const claudeSkills = fs.readdirSync(path.join(CLAUDE_PLUGIN_DIR, "skills")).sort();
+  assert.deepEqual(claudeSkills, agySkills, "Claude Code plugin must ship the exact same 4 skills");
+  for (const skillDir of claudeSkills) {
+    const claudeSkillFile = path.join(CLAUDE_PLUGIN_DIR, "skills", skillDir, "SKILL.md");
+    assert.ok(fs.existsSync(claudeSkillFile), `missing ${claudeSkillFile}`);
+    const content = fs.readFileSync(claudeSkillFile, "utf8");
+    assert.match(
+      content,
+      new RegExp(`^---\\nname: ${skillDir}\\n`),
+      `Claude skill ${skillDir} frontmatter name must match folder name`
+    );
+    if (skillDir === "ros-configure-fork") {
+      assert.ok(content.includes("${CLAUDE_PLUGIN_ROOT}"), "Claude configure skill must use ${CLAUDE_PLUGIN_ROOT}");
+      assert.ok(content.includes("${CLAUDE_PLUGIN_DATA}"), "Claude configure skill must use ${CLAUDE_PLUGIN_DATA}");
+      assert.ok(content.includes("/reload-plugins"), "Claude configure skill must mention /reload-plugins");
+      assert.ok(!content.includes("Antigravity"), "Claude configure skill must not reference Antigravity");
+    } else {
+      const agySkillContent = fs.readFileSync(
+        path.join(PLUGIN_DIR, "skills", skillDir, "SKILL.md"),
+        "utf8"
+      );
+      assert.equal(
+        content,
+        agySkillContent,
+        `skill ${skillDir}/SKILL.md drifted between plugin/ and claude-plugin/`
+      );
+    }
+  }
+
+  // Shared script byte-for-byte parity & Apache-2.0 header check
+  for (const scriptName of ["config-lib.mjs", "configure.mjs", "download-bin.mjs", "launch-mcp.mjs"]) {
+    const agyBytes = fs.readFileSync(path.join(PLUGIN_DIR, "scripts", scriptName), "utf8");
+    const claudeBytes = fs.readFileSync(path.join(CLAUDE_PLUGIN_DIR, "scripts", scriptName), "utf8");
+    assert.equal(
+      claudeBytes,
+      agyBytes,
+      `scripts/${scriptName} drifted between plugin/ and claude-plugin/`
+    );
+    assert.ok(
+      agyBytes.includes("Apache License, Version 2.0"),
+      `scripts/${scriptName} missing Apache-2.0 header`
+    );
+  }
+  assert.ok(
+    fs.readFileSync(CLAUDE_SESSION_START_SCRIPT, "utf8").includes("Apache License, Version 2.0"),
+    "session-start.mjs missing Apache-2.0 header"
+  );
 
   // 2. Clean isolated PLUGIN_DATA test harness
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ros-distro-plugin-e2e-"));
@@ -477,7 +691,113 @@ async function main() {
       fs.rmSync(dlTmp, { recursive: true, force: true });
     }
 
-    console.log("PASS: Antigravity plugin static checks, fork profiles, prebuilt isolation, SHA-256 binary download, and stdio MCP E2E all succeeded.");
+    // 7. Real Claude Code plugin E2E test using CLAUDE_PLUGIN_ROOT & CLAUDE_PLUGIN_DATA
+    const claudeTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ros-distro-claude-e2e-"));
+    const claudeEnv = {
+      PLUGIN_ROOT: "",
+      PLUGIN_DATA: "",
+      CLAUDE_PLUGIN_ROOT: CLAUDE_PLUGIN_DIR,
+      CLAUDE_PLUGIN_DATA: claudeTmp,
+      ROSDISTRO_INDEX_URL: "",
+      ROSDISTRO_MCP_CACHE_DIR: "",
+      ROSDISTRO_MCP_DISTROS: "",
+      ROSDISTRO_MCP_PREBUILT_PATH: "",
+      ROSDISTRO_MCP_PROFILE: "",
+      ROSDISTRO_MCP_CONFIG: "",
+      ROSDISTRO_MCP_REFRESH_INTERVAL: "",
+    };
+    try {
+      // Cross-host isolation: CLAUDE_PLUGIN_DATA wins over a stray PLUGIN_DATA for claude-plugin
+      const isoShow = runNode(
+        CLAUDE_CONFIGURE_SCRIPT,
+        ["show", "--json"],
+        { ...claudeEnv, PLUGIN_DATA: "/tmp/should-not-be-used-by-claude-plugin" }
+      );
+      assert.equal(isoShow.status, 0, `claude configure show failed: ${isoShow.stderr}`);
+      const isoSummary = JSON.parse(isoShow.stdout);
+      assert.equal(isoSummary.plugin_root, CLAUDE_PLUGIN_DIR);
+      assert.equal(isoSummary.plugin_version, claudeManifest.version);
+      assert.equal(isoSummary.data_dir, claudeTmp);
+
+      // Unexpanded --data-dir "${CLAUDE_PLUGIN_DATA}" safely falls back to env CLAUDE_PLUGIN_DATA
+      const unexpandedSet = runNode(
+        CLAUDE_CONFIGURE_SCRIPT,
+        [
+          "set",
+          "--data-dir",
+          "${CLAUDE_PLUGIN_DATA}",
+          "--profile",
+          "claude-fork",
+          "--index-url",
+          path.join(FIXTURES_DIR, "index-v4.yaml"),
+          "--distros",
+          "jazzy,rolling",
+          "--refresh-interval",
+          "0",
+        ],
+        claudeEnv
+      );
+      assert.equal(unexpandedSet.status, 0, `claude configure set failed: ${unexpandedSet.stderr}`);
+      assert.ok(
+        fs.existsSync(path.join(claudeTmp, "config.json")),
+        "expected config.json written to CLAUDE_PLUGIN_DATA"
+      );
+
+      const claudeVal = runNode(
+        CLAUDE_CONFIGURE_SCRIPT,
+        ["validate", "--data-dir", claudeTmp],
+        claudeEnv
+      );
+      assert.equal(claudeVal.status, 0, `claude configure validate failed: ${claudeVal.stderr}`);
+
+      const claudeSession = await callStdioMcp(
+        claudeEnv,
+        [
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              clientInfo: { name: "claude-code-e2e-test", version: "1.0.0" },
+            },
+          },
+          { jsonrpc: "2.0", method: "notifications/initialized" },
+          { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+          { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_distros", arguments: {} } },
+          {
+            jsonrpc: "2.0",
+            id: 4,
+            method: "tools/call",
+            params: { name: "search_packages", arguments: { query: "lidar slam", distro: "rolling" } },
+          },
+        ],
+        CLAUDE_LAUNCH_SCRIPT
+      );
+      assert.equal(claudeSession.code, 0, `claude stdio session failed:\n${claudeSession.stderr}`);
+      assert.equal(claudeSession.responses.get(2).result.tools.length, 13);
+      const claudeDistros = JSON.parse(claudeSession.responses.get(3).result.content[0].text);
+      assert.deepEqual(
+        claudeDistros.distros.map((d) => d.name),
+        ["jazzy", "rolling"]
+      );
+      const claudeSearch = JSON.parse(claudeSession.responses.get(4).result.content[0].text);
+      assert.equal(claudeSearch.results[0].name, "slam_toolbox");
+
+      const claudePrebuiltDirs = fs
+        .readdirSync(path.join(claudeTmp, "prebuilt"))
+        .filter((d) => !d.startsWith("."));
+      assert.equal(
+        claudePrebuiltDirs.length,
+        1,
+        `expected 1 prebuilt cache inside CLAUDE_PLUGIN_DATA, got ${claudePrebuiltDirs}`
+      );
+    } finally {
+      fs.rmSync(claudeTmp, { recursive: true, force: true });
+    }
+
+    console.log("PASS: Antigravity & Claude Code plugin static checks, SessionStart hook, fork profiles, prebuilt isolation, SHA-256 binary download, and stdio MCP E2E all succeeded.");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

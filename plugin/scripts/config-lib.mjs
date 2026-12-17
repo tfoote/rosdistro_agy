@@ -14,7 +14,9 @@
 
 /**
  * Shared configuration, profile, and server-binary resolution for the ROS Distro
- * Antigravity plugin (`launch-mcp.mjs`, `configure.mjs`, and `download-bin.mjs`).
+ * plugin (`launch-mcp.mjs`, `configure.mjs`, and `download-bin.mjs`), supporting
+ * both Google Antigravity (`PLUGIN_ROOT` / `PLUGIN_DATA`) and Claude Code
+ * (`CLAUDE_PLUGIN_ROOT` / `CLAUDE_PLUGIN_DATA`).
  *
  * Zero external dependencies — runs on Node.js >= 18 or Antigravity's bundled `agy-node`.
  */
@@ -32,18 +34,35 @@ export const DEFAULT_RELEASE_REPO = "tfoote/rosdistro_agy";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export const PLUGIN_ROOT =
-  sanitizeOptional(process.env.PLUGIN_ROOT) || path.resolve(__dirname, "..");
+const DEFAULT_PLUGIN_ROOT = path.resolve(__dirname, "..");
+const DEFAULT_IS_CLAUDE_PLUGIN =
+  fs.existsSync(path.join(DEFAULT_PLUGIN_ROOT, ".claude-plugin", "plugin.json")) &&
+  !fs.existsSync(path.join(DEFAULT_PLUGIN_ROOT, "plugin.json"));
+
+export const PLUGIN_ROOT = DEFAULT_IS_CLAUDE_PLUGIN
+  ? sanitizeOptional(process.env.CLAUDE_PLUGIN_ROOT) ||
+    sanitizeOptional(process.env.PLUGIN_ROOT) ||
+    DEFAULT_PLUGIN_ROOT
+  : sanitizeOptional(process.env.PLUGIN_ROOT) ||
+    sanitizeOptional(process.env.CLAUDE_PLUGIN_ROOT) ||
+    DEFAULT_PLUGIN_ROOT;
 
 function readPluginVersion() {
-  try {
-    const manifest = JSON.parse(
-      fs.readFileSync(path.join(PLUGIN_ROOT, "plugin.json"), "utf8")
-    );
-    return sanitizeOptional(manifest?.version) || "0.1.0";
-  } catch {
-    return "0.1.0";
+  const candidates = [
+    path.join(PLUGIN_ROOT, "plugin.json"),
+    path.join(PLUGIN_ROOT, ".claude-plugin", "plugin.json"),
+  ];
+  for (const manifestPath of candidates) {
+    try {
+      if (!fs.existsSync(manifestPath)) continue;
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      const version = sanitizeOptional(manifest?.version);
+      if (version) return version;
+    } catch {
+      // Try next manifest path
+    }
   }
+  return "0.1.0";
 }
 
 export const PLUGIN_VERSION = readPluginVersion();
@@ -76,13 +95,23 @@ export function sanitizeOptional(raw) {
   return trimmed;
 }
 
+const IS_CLAUDE_PLUGIN =
+  fs.existsSync(path.join(PLUGIN_ROOT, ".claude-plugin", "plugin.json")) &&
+  !fs.existsSync(path.join(PLUGIN_ROOT, "plugin.json"));
+
 /**
- * Determine the persistent data directory (prefers Antigravity's `PLUGIN_DATA`,
- * then `ROSDISTRO_MCP_DATA_DIR`, then XDG / OS standard user config/cache dir).
+ * Determine the persistent data directory (prefers the active host's plugin data dir
+ * — `PLUGIN_DATA` for Antigravity or `CLAUDE_PLUGIN_DATA` for Claude Code — then
+ * `ROSDISTRO_MCP_DATA_DIR`, then XDG / OS standard user config/cache dir).
  */
 export function resolveDataDir(env = process.env) {
-  const fromPlugin = sanitizeOptional(env.PLUGIN_DATA);
-  if (fromPlugin) return path.resolve(fromPlugin);
+  const orderedHostVars = IS_CLAUDE_PLUGIN
+    ? [env.CLAUDE_PLUGIN_DATA, env.PLUGIN_DATA]
+    : [env.PLUGIN_DATA, env.CLAUDE_PLUGIN_DATA];
+  for (const raw of orderedHostVars) {
+    const resolved = sanitizeOptional(raw);
+    if (resolved) return path.resolve(resolved);
+  }
 
   const fromEnv = sanitizeOptional(env.ROSDISTRO_MCP_DATA_DIR);
   if (fromEnv) return path.resolve(fromEnv);
@@ -291,8 +320,9 @@ export function buildServerArgs({
 /**
  * Compute a human-readable summary of the effective configuration without running the server.
  */
-export function summarizeEffectiveConfig(env = process.env) {
-  const dataDir = resolveDataDir(env);
+export function summarizeEffectiveConfig(env = process.env, { dataDirOverride } = {}) {
+  const override = sanitizeOptional(dataDirOverride);
+  const dataDir = override ? path.resolve(override) : resolveDataDir(env);
   const configPath = findConfigFile(dataDir, env);
   const configData = readConfigFileSafe(configPath);
   const serverCmd = resolveServerCommand({ dataDir, configData, env });

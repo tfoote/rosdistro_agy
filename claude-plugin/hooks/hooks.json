@@ -1,0 +1,15 @@
+{
+  "description": "Injects ROS Distro discovery routing guidance at session start and after compaction.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-start.mjs\""
+          }
+        ]
+      }
+    ]
+  }
+}

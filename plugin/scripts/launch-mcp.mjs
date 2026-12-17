@@ -14,14 +14,15 @@
 // limitations under the License.
 
 /**
- * Antigravity MCP stdio launcher for `rosdistro-mcp`.
+ * MCP stdio launcher for `rosdistro-mcp` (Antigravity & Claude Code plugins).
  *
  * - Keeps stdout 100% pure JSON-RPC (all launcher diagnostics go strictly to stderr).
  * - Resolves the local `rosdistro-mcp` binary (explicit override, dev build, bundled/cached binary, PATH).
  * - If not installed locally, downloads and SHA-256-verifies the prebuilt platform binary from
- *   GitHub Releases (`tfoote/rosdistro_agy`) into `${PLUGIN_DATA}/bin/`, falling back to `uvx` if offline.
- * - Wires persistent `--data-dir` (`PLUGIN_DATA` or OS fallback) so custom rosdistro forks and
- *   upstream indexes cache prebuilt snapshots cleanly across restarts and work offline.
+ *   GitHub Releases (`tfoote/rosdistro_agy`) into `${PLUGIN_DATA}/bin/` (or `${CLAUDE_PLUGIN_DATA}/bin/`),
+ *   falling back to `uvx` if offline.
+ * - Wires persistent `--data-dir` (`PLUGIN_DATA`, `CLAUDE_PLUGIN_DATA`, or OS fallback) so custom
+ *   rosdistro forks and upstream indexes cache prebuilt snapshots cleanly across restarts and work offline.
  */
 
 import { spawn } from "node:child_process";

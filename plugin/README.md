@@ -150,10 +150,12 @@ Releases are built and published automatically by [`.github/workflows/release.ym
 
 ### 1. Bump and Align Versions
 
-The release workflow strictly enforces that `rust/Cargo.toml`, `plugin/plugin.json`, and the pushed Git tag (`v<version>`) all match, and builds Rust with `--locked`:
+The release workflow strictly enforces that `rust/Cargo.toml`, `plugin/plugin.json`, `claude-plugin/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, and the pushed Git tag (`v<version>`) all match, and builds Rust with `--locked`:
 
 1. Set the new version (e.g. `0.2.0` or `0.2.0-rc.1`) in:
    - `plugin/plugin.json` (`"version"`)
+   - `claude-plugin/.claude-plugin/plugin.json` (`"version"`)
+   - `.claude-plugin/marketplace.json` (`"metadata.version"` and `"plugins[0].version"`)
    - `rust/Cargo.toml` (`[package].version`)
 2. Refresh `rust/Cargo.lock` so `cargo build --release --locked` succeeds in CI:
    ```bash
@@ -168,8 +170,10 @@ The release workflow strictly enforces that `rust/Cargo.toml`, `plugin/plugin.js
 RUSTFLAGS="-D warnings" cargo check --manifest-path rust/Cargo.toml --all-targets --locked
 cargo test --manifest-path rust/Cargo.toml --all-targets --locked
 
-# Antigravity plugin schema & end-to-end integration test
-agy plugin validate --strict ./plugin   # if agy CLI is installed
+# Antigravity & Claude Code plugin schema & end-to-end integration tests
+agy plugin validate --strict ./plugin        # if agy CLI is installed
+claude plugin validate .                     # if claude CLI is installed
+claude plugin validate ./claude-plugin       # if claude CLI is installed
 node shared/conformance/test_plugin_integration.mjs
 ```
 
@@ -200,6 +204,7 @@ The workflow natively builds, verifies (`--version`, `--validate-only`, and live
   - `windows-x64` (`x86_64-pc-windows-msvc`) & `windows-arm64` (`aarch64-pc-windows-msvc`)
 - **`rosdistro-mcp-manifest.json`** — platform download URLs and SHA-256 checksums used by `scripts/download-bin.mjs` (resolving `v<plugin.json version>` first, falling back to `latest`).
 - **`ros-distro-antigravity-plugin-v<version>.zip`** — self-contained Antigravity plugin bundle with `release-manifest.json` embedded for offline-first SHA-256 verification.
+- **`ros-distro-claude-plugin-v<version>.zip`** — self-contained Claude Code plugin bundle (including `.claude-plugin/plugin.json`, `.mcp.json`, and embedded `release-manifest.json`) for offline-first SHA-256 verification.
 - **`SHA256SUMS.txt`** — consolidated SHA-256 checksums for all published assets.
 
 ### 5. Post-Release Verification

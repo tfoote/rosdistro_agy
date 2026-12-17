@@ -14,11 +14,12 @@
 // limitations under the License.
 
 /**
- * Configuration helper for the ROS Distro Antigravity plugin.
+ * Configuration helper for the ROS Distro plugin (Antigravity & Claude Code).
  *
  * Manages custom `rosdistro` forks, local Format 3 cache directories, named profiles,
  * prebuilt release binary installation, strict Draft 2020-12 fork validation, and
- * prebuilt index warming in `${PLUGIN_DATA}/config.json` (or `~/.config/rosdistro-mcp/config.json`).
+ * prebuilt index warming in `${PLUGIN_DATA}/config.json`, `${CLAUDE_PLUGIN_DATA}/config.json`,
+ * or `~/.config/rosdistro-mcp/config.json`.
  */
 
 import { spawnSync } from "node:child_process";
@@ -58,6 +59,9 @@ Commands:
   validate [--profile <name>]         Strictly validate the active fork/cache via --validate-only
   prebuild [--profile <name>]         Prebuild the active fork/cache into data-dir immediately
   reset [--config-file <path>]        Remove config.json to revert to upstream ROS defaults
+
+Global options (supported by all commands):
+  --data-dir <dir>                    Override persistent plugin data directory
 `;
 
 function parseFlags(argv) {
@@ -87,6 +91,12 @@ function parseFlags(argv) {
   return { positionals, flags };
 }
 
+function resolveCliDataDir(flags) {
+  const explicit = sanitizeOptional(flags["data-dir"]);
+  if (explicit) return path.resolve(explicit);
+  return resolveDataDir(process.env);
+}
+
 function getWritableConfigPath(dataDir, flags) {
   if (flags["config-file"]) return path.resolve(flags["config-file"]);
   const existing = findConfigFile(dataDir, process.env);
@@ -102,7 +112,9 @@ function writeJsonAtomic(filePath, obj) {
 }
 
 function cmdShow(flags) {
-  const summary = summarizeEffectiveConfig(process.env);
+  const summary = summarizeEffectiveConfig(process.env, {
+    dataDirOverride: flags["data-dir"],
+  });
   if (flags.json) {
     process.stdout.write(JSON.stringify(summary, null, 2) + "\n");
     return;
@@ -143,7 +155,7 @@ function cmdShow(flags) {
 }
 
 function cmdSet(flags) {
-  const dataDir = resolveDataDir(process.env);
+  const dataDir = resolveCliDataDir(flags);
   const cfgPath = getWritableConfigPath(dataDir, flags);
   const cfg = readConfigFileSafe(cfgPath) || {};
 
@@ -232,7 +244,7 @@ function cmdSet(flags) {
     );
   }
   console.log(
-    "Next: run `node configure.mjs validate` to verify the fork, then reload/toggle the ROS Distro plugin in Antigravity."
+    "Next: run `node configure.mjs validate` to verify the fork, then reload the ROS Distro plugin (toggle it in Antigravity, or run `/reload-plugins` / restart Claude Code)."
   );
 }
 
@@ -241,7 +253,7 @@ function cmdUse(positionals, flags) {
   if (!profileName) {
     throw new Error("Usage: node configure.mjs use <profile>");
   }
-  const dataDir = resolveDataDir(process.env);
+  const dataDir = resolveCliDataDir(flags);
   const cfgPath = getWritableConfigPath(dataDir, flags);
   const cfg = readConfigFileSafe(cfgPath);
   if (!cfg || !cfg.profiles || !cfg.profiles[profileName]) {
@@ -253,7 +265,9 @@ function cmdUse(positionals, flags) {
   cfg.active_profile = profileName;
   writeJsonAtomic(cfgPath, cfg);
   console.log(`Active profile switched to '${profileName}' in ${cfgPath}.`);
-  console.log("Reload or toggle the ROS Distro plugin in Antigravity to apply immediately.");
+  console.log(
+    "Reload the ROS Distro plugin (toggle it in Antigravity, or run `/reload-plugins` / restart Claude Code) to apply immediately."
+  );
 }
 
 function cmdDeleteProfile(positionals, flags) {
@@ -261,7 +275,7 @@ function cmdDeleteProfile(positionals, flags) {
   if (!profileName) {
     throw new Error("Usage: node configure.mjs delete-profile <profile>");
   }
-  const dataDir = resolveDataDir(process.env);
+  const dataDir = resolveCliDataDir(flags);
   const cfgPath = getWritableConfigPath(dataDir, flags);
   const cfg = readConfigFileSafe(cfgPath);
   if (!cfg?.profiles?.[profileName]) {
@@ -276,7 +290,7 @@ function cmdDeleteProfile(positionals, flags) {
 }
 
 async function cmdInstallBinary(flags) {
-  const dataDir = resolveDataDir(process.env);
+  const dataDir = resolveCliDataDir(flags);
   fs.mkdirSync(dataDir, { recursive: true });
   const configPath = flags["config-file"]
     ? path.resolve(flags["config-file"])
@@ -295,7 +309,7 @@ async function cmdInstallBinary(flags) {
 }
 
 async function cmdRunServer(mode, flags) {
-  const dataDir = resolveDataDir(process.env);
+  const dataDir = resolveCliDataDir(flags);
   fs.mkdirSync(dataDir, { recursive: true });
   const configPath = flags["config-file"]
     ? path.resolve(flags["config-file"])
@@ -337,7 +351,7 @@ async function cmdRunServer(mode, flags) {
 }
 
 function cmdReset(flags) {
-  const dataDir = resolveDataDir(process.env);
+  const dataDir = resolveCliDataDir(flags);
   const cfgPath = getWritableConfigPath(dataDir, flags);
   if (fs.existsSync(cfgPath)) {
     fs.unlinkSync(cfgPath);
