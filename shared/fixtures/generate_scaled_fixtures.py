@@ -168,6 +168,7 @@ def make_config():
         "fallback_src_to_doc": True,
         "min_update_delta": 3600,
         "failure_retry_delta": None,
+        "permanent_failure_retry_delta": 604800,
         "limit": None,
         "rosdep": {
             "enabled": True,

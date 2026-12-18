@@ -73,6 +73,7 @@ def make_cache_config():
         "fallback_src_to_doc": True,
         "min_update_delta": 3600,
         "failure_retry_delta": None,
+        "permanent_failure_retry_delta": 604800,
         "limit": None,
         "rosdep": {
             "enabled": True,
@@ -2405,6 +2406,11 @@ def generate_invalid_fixtures(base_valid):
     bad_rf_null = copy.deepcopy(base_valid)
     bad_rf_null["repositories"]["tf_tools"]["release_failures"] = None
     write_json_and_gz(bad_rf_null, json_path=INVALID_DIR / "invalid_release_failure_null.json")
+
+    # 14. invalid_permanent_failure_retry_delta.json (must be nullable_int, not string)
+    bad_perm_retry = copy.deepcopy(base_valid)
+    bad_perm_retry["config"]["permanent_failure_retry_delta"] = "7d"
+    write_json_and_gz(bad_perm_retry, json_path=INVALID_DIR / "invalid_permanent_failure_retry_delta.json")
 
 
 def main():
