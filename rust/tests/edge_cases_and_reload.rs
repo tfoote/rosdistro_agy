@@ -19,9 +19,12 @@ use rosdistro_mcp::cache_format::parse_format3_cache_bytes;
 use rosdistro_mcp::ingest::{
     CacheSourceSpec, DistroMeta, IngestionClient, RefreshOutcome, build_distro_catalog,
 };
+use rosdistro_mcp::model::CatalogSnapshot;
 use rosdistro_mcp::plugin_xml::{parse_plugin_definitions, parse_single_plugin_xml};
 use rosdistro_mcp::schema::CacheSchemaValidator;
+use rosdistro_mcp::search::tantivy_backend::TantivySearchBackend;
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 fn shared_fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -398,4 +401,161 @@ fn cli_validate_only_accepts_json_gz_and_rejects_invalid_yaml_or_zstd() {
         .expect("run --validate-only on zst file");
     assert!(!zst_pos_out.status.success());
     assert!(!zst_pos_out.stderr.is_empty());
+}
+
+#[test]
+fn release_only_failure_coexistence_and_defensive_scanner_fields() {
+    let fixtures = shared_fixtures_dir();
+    let raw = std::fs::read(fixtures.join("rolling-extended-cache.json")).unwrap();
+    let mut val = parse_format3_cache_bytes(&raw, "rolling-extended-cache.json").unwrap();
+
+    // 1. Release-only package with BOTH cached release["package.xml"] AND release_failures[pkg]
+    // (upstream rosdistro 4b0219fd: optional README.md/CHANGELOG.rst fetch failure on release-only package).
+    let rel_coexist_xml = concat!(
+        r#"<?xml version="1.0"?><package format="2"><name>rel_partial_pkg</name>"#,
+        "<version>1.2.3</version><description>Release-only package with optional doc fetch failure</description>",
+        r#"<maintainer email="dev@example.org">Dev</maintainer><license>Apache-2.0</license></package>"#
+    );
+    val["repositories"]["rel_partial_repo"] = serde_json::json!({
+        "distribution": {
+            "release": {
+                "packages": ["rel_partial_pkg"],
+                "tags": {"release": "release/rolling/{package}/{version}"},
+                "url": "https://github.com/org/rel_partial-release.git",
+                "version": "1.2.3-1"
+            },
+            "status": "maintained"
+        },
+        "packages": {
+            "rel_partial_pkg": {
+                "release": {
+                    "version": "1.2.3-1",
+                    "package.xml": rel_coexist_xml,
+                    "README.md": null
+                }
+            }
+        },
+        "release_failures": {
+            "rel_partial_pkg": {
+                "url": "https://github.com/org/rel_partial-release.git",
+                "version": "1.2.3-1",
+                "tag": "release/rolling/rel_partial_pkg/1.2.3-1",
+                "failed_at": "2026-12-16T08:00:00Z",
+                "permanent": false,
+                "error": "Failed to fetch optional README.md (HTTP 503)"
+            }
+        }
+    });
+
+    // 2. Custom scanner keys + unexpected/partial shapes on scanner-owned fields
+    // (valid under simplified static schema where scanner keys use additionalProperties).
+    let defensive_xml = concat!(
+        r#"<?xml version="1.0"?><package format="2"><name>defensive_scan_pkg</name>"#,
+        "<version>0.5.0</version><description>Tests defensive scanner field parsing</description>",
+        r#"<maintainer email="dev@example.org">Dev</maintainer><license>MIT</license></package>"#
+    );
+    val["repositories"]["defensive_scan_repo"] = serde_json::json!({
+        "distribution": {
+            "source": {"type": "git", "url": "https://github.com/org/defensive_scan.git", "version": "main"},
+            "status": "developed"
+        },
+        "metadata": {
+            "ref": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "readme": 42,
+            "readme_filename": ["README.md"],
+            "contributing": {"not": "a string"},
+            "contributing_filename": 99,
+            "custom_ci_badge": {"status": "passing"}
+        },
+        "packages": {
+            "defensive_scan_pkg": {
+                "source": {
+                    "package_path": "",
+                    "package.xml": defensive_xml,
+                    "README.md": ["unexpected", "list"],
+                    "CHANGELOG.rst": {"unexpected": "dict"},
+                    "msg_files": "not-a-list",
+                    "srv_files": ["srv/Good.srv", 123, null],
+                    "msg_definitions": "not-a-dict",
+                    "srv_definitions": {"srv/Good.srv": {"nested": "not-a-str"}},
+                    "plugin_definitions": ["not-a-dict"],
+                    "launch_files": ["launch/partial_launch.py"],
+                    "launch_summaries": {
+                        "launch/partial_launch.py": {
+                            "description": "Summary missing format and with non-list args",
+                            "args": "not-a-list",
+                            "nodes": 7,
+                            "includes": {"bad": true}
+                        }
+                    },
+                    "custom_urdf_files": ["urdf/bot.urdf"]
+                }
+            }
+        }
+    });
+
+    let validator = CacheSchemaValidator::load(None).expect("load schema");
+    validator
+        .validate(&val, "coexistence-and-defensive-scanners")
+        .expect("coexistence and defensive scanner fields must validate");
+
+    let catalog =
+        build_distro_catalog(&val, &DistroMeta::from_name_only("rolling")).expect("build catalog");
+
+    let pkg = catalog
+        .get_package("rel_partial_pkg")
+        .expect("rel_partial_pkg indexed from cached release package.xml");
+    assert!(pkg.released);
+    assert_eq!(pkg.release_version.as_deref(), Some("1.2.3-1"));
+    assert_eq!(pkg.version, "1.2.3");
+    let rf = pkg
+        .release_failure
+        .as_ref()
+        .expect("release_failure coexists on release-only package");
+    assert_eq!(
+        rf.tag.as_deref(),
+        Some("release/rolling/rel_partial_pkg/1.2.3-1")
+    );
+    assert_eq!(rf.permanent, Some(false));
+    assert!(rf.error.as_deref().unwrap_or("").contains("README.md"));
+
+    let repo = catalog
+        .get_repo("rel_partial_repo")
+        .expect("rel_partial_repo present");
+    assert_eq!(repo.packages, vec!["rel_partial_pkg".to_string()]);
+    assert!(repo.release_failures.contains_key("rel_partial_pkg"));
+
+    let d_pkg = catalog
+        .get_package("defensive_scan_pkg")
+        .expect("defensive_scan_pkg present");
+    assert!(!d_pkg.docs.has_readme);
+    assert!(!d_pkg.docs.has_changelog);
+    assert!(!d_pkg.docs.has_contributing);
+    assert!(d_pkg.interfaces.msg_files.is_empty());
+    assert_eq!(d_pkg.interfaces.srv_files.len(), 1);
+    assert_eq!(d_pkg.interfaces.srv_files[0].path, "srv/Good.srv");
+    assert!(!d_pkg.interfaces.srv_files[0].has_definition);
+    assert_eq!(d_pkg.interfaces.launch_files.len(), 1);
+    let lf = &d_pkg.interfaces.launch_files[0];
+    assert!(lf.has_summary);
+    assert_eq!(lf.format, None);
+    assert_eq!(lf.arg_count, 0);
+    assert_eq!(lf.node_count, 0);
+    assert_eq!(lf.include_count, 0);
+
+    let d_repo = catalog
+        .get_repo("defensive_scan_repo")
+        .expect("defensive_scan_repo present");
+    assert!(!d_repo.has_readme);
+    assert!(!d_repo.has_contributing);
+
+    // Build Tantivy search index to verify launch_summary flattening handles partial/malformed shapes cleanly
+    let mut distros = BTreeMap::new();
+    distros.insert("rolling".to_string(), catalog);
+    let snapshot = CatalogSnapshot {
+        loaded_at: "2026-12-16T08:05:00Z".to_string(),
+        distros,
+    };
+    let _backend =
+        TantivySearchBackend::build_in_ram(&snapshot).expect("build tantivy index defensively");
 }
