@@ -204,6 +204,26 @@ class DistroData:
     launch_summary_count: int = 0
 
 
+def _as_nonempty_str(val: Any) -> str | None:
+    return val if isinstance(val, str) and val else None
+
+
+def _as_str_list(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [item for item in val if isinstance(item, str)]
+
+
+def _as_str_dict(val: Any) -> dict[str, str]:
+    if not isinstance(val, dict):
+        return {}
+    return {str(k): v for k, v in val.items() if isinstance(v, str)}
+
+
+def _as_dict(val: Any) -> dict[str, Any]:
+    return dict(val) if isinstance(val, dict) else {}
+
+
 def _extract_truncation(entry: Any) -> tuple[bool, int | None, int | None]:
     if isinstance(entry, dict) and "kept_lines" in entry and "total_lines" in entry:
         return True, int(entry["kept_lines"]), int(entry["total_lines"])
@@ -646,10 +666,11 @@ def ingest_distro_cache(
             else {}
         )
         repo_trunc = r_meta.get("truncation") if isinstance(r_meta.get("truncation"), dict) else {}
-        contrib_content = r_meta.get("contributing") or None
-        contrib_filename = r_meta.get("contributing_filename") or None
+        contrib_content = _as_nonempty_str(r_meta.get("contributing"))
+        contrib_filename = _as_nonempty_str(r_meta.get("contributing_filename"))
         contrib_trunc = repo_trunc.get("contributing") if contrib_content else None
-        repo_readme_filename = r_meta.get("readme_filename") or None
+        repo_readme = _as_nonempty_str(r_meta.get("readme"))
+        repo_readme_filename = _as_nonempty_str(r_meta.get("readme_filename"))
 
         repo_to_pkg_names[repo_name] = []
         is_ignored = bool(r_meta.get("ignored") or r_meta.get("rosindex_ignore"))
@@ -712,27 +733,31 @@ def ingest_distro_cache(
                     p_trunc = p_data.get("truncation") if isinstance(p_data.get("truncation"), dict) else {}
                     r_trunc = r_p.get("truncation") if isinstance(r_p.get("truncation"), dict) else {}
 
-                    readme = p_data.get("README.md")
+                    readme = _as_nonempty_str(p_data.get("README.md"))
                     readme_source: str | None = "package" if readme else None
                     readme_trunc = p_trunc.get("README.md") if readme else None
                     readme_fname: str | None = None
-                    if not readme and r_p.get("README.md"):
-                        readme = r_p["README.md"]
-                        readme_source = "release"
-                        readme_trunc = r_trunc.get("README.md")
-                    if not readme and pkg_path in ("", ".") and r_meta.get("readme"):
-                        readme = r_meta["readme"]
+                    if not readme:
+                        rel_readme = _as_nonempty_str(r_p.get("README.md"))
+                        if rel_readme:
+                            readme = rel_readme
+                            readme_source = "release"
+                            readme_trunc = r_trunc.get("README.md")
+                    if not readme and pkg_path in ("", ".") and repo_readme:
+                        readme = repo_readme
                         readme_source = "repo_root"
                         readme_trunc = repo_trunc.get("readme")
                         readme_fname = repo_readme_filename
 
-                    changelog = p_data.get("CHANGELOG.rst")
+                    changelog = _as_nonempty_str(p_data.get("CHANGELOG.rst"))
                     changelog_source: str | None = "package" if changelog else None
                     changelog_trunc = p_trunc.get("CHANGELOG.rst") if changelog else None
-                    if not changelog and r_p.get("CHANGELOG.rst"):
-                        changelog = r_p["CHANGELOG.rst"]
-                        changelog_source = "release"
-                        changelog_trunc = r_trunc.get("CHANGELOG.rst")
+                    if not changelog:
+                        rel_changelog = _as_nonempty_str(r_p.get("CHANGELOG.rst"))
+                        if rel_changelog:
+                            changelog = rel_changelog
+                            changelog_source = "release"
+                            changelog_trunc = r_trunc.get("CHANGELOG.rst")
 
                     pkg_status_ov = status_per_pkg.get(cp.name) if isinstance(status_per_pkg.get(cp.name), dict) else {}
 
@@ -751,15 +776,15 @@ def ingest_distro_cache(
                             "contributing": contrib_content,
                             "contributing_filename": contrib_filename,
                             "contributing_trunc": contrib_trunc,
-                            "launch_files": list(p_data.get("launch_files") or []),
-                            "msg_files": list(p_data.get("msg_files") or []),
-                            "srv_files": list(p_data.get("srv_files") or []),
-                            "action_files": list(p_data.get("action_files") or []),
-                            "msg_definitions": dict(p_data.get("msg_definitions") or {}),
-                            "srv_definitions": dict(p_data.get("srv_definitions") or {}),
-                            "action_definitions": dict(p_data.get("action_definitions") or {}),
-                            "plugin_definitions": dict(p_data.get("plugin_definitions") or {}),
-                            "launch_summaries": dict(p_data.get("launch_summaries") or {}),
+                            "launch_files": _as_str_list(p_data.get("launch_files")),
+                            "msg_files": _as_str_list(p_data.get("msg_files")),
+                            "srv_files": _as_str_list(p_data.get("srv_files")),
+                            "action_files": _as_str_list(p_data.get("action_files")),
+                            "msg_definitions": _as_str_dict(p_data.get("msg_definitions")),
+                            "srv_definitions": _as_str_dict(p_data.get("srv_definitions")),
+                            "action_definitions": _as_str_dict(p_data.get("action_definitions")),
+                            "plugin_definitions": _as_str_dict(p_data.get("plugin_definitions")),
+                            "launch_summaries": _as_dict(p_data.get("launch_summaries")),
                             "uri": uri,
                             "vcs_type": vcs_type,
                             "browse_ref": version,
@@ -808,8 +833,8 @@ def ingest_distro_cache(
                     rel_vcs = str(rel_spec.get("type", vcs_type)) if rel_spec else vcs_type
                     b_ref = _expand_release_tag(tag_tpl, p_name, pkg_release_version, version)
                     r_trunc = local_rel.get("truncation") if isinstance(local_rel.get("truncation"), dict) else {}
-                    readme = local_rel.get("README.md") or None
-                    changelog = local_rel.get("CHANGELOG.rst") or None
+                    readme = _as_nonempty_str(local_rel.get("README.md"))
+                    changelog = _as_nonempty_str(local_rel.get("CHANGELOG.rst"))
                     pkg_status_ov = status_per_pkg.get(cp.name) if isinstance(status_per_pkg.get(cp.name), dict) else {}
 
                     raw_pkg_items.append(
@@ -870,8 +895,8 @@ def ingest_distro_cache(
             last_commit_time=r_meta.get("last_commit_time"),
             last_update_time=r_meta.get("last_update_time"),
             packages=sorted(set(repo_to_pkg_names[repo_name])),
-            has_readme=bool(r_meta.get("readme")),
-            has_contributing=bool(r_meta.get("contributing")),
+            has_readme=repo_readme is not None,
+            has_contributing=contrib_content is not None,
             failed_info=failed_info,
             release_failures=release_failures,
             browse_uri=repo_urls.repo_browse_uri,
@@ -947,7 +972,7 @@ def ingest_distro_cache(
                     urls.pkg_browse_uri, urls.pkg_raw_uri, urls.is_standard_host, rel_p
                 )
                 defn = defs_map.get(rel_p)
-                has_def = defn is not None
+                has_def = isinstance(defn, str)
                 if has_def:
                     total_iface_defs += 1
                 entries.append(
@@ -957,7 +982,7 @@ def ingest_distro_cache(
                         path=rel_p,
                         browse_uri=b_uri,
                         raw_uri=r_uri,
-                        definition=str(defn) if has_def else None,
+                        definition=defn if has_def else None,
                         launch_summary=None,
                         has_definition=has_def,
                         has_summary=False,
@@ -976,6 +1001,10 @@ def ingest_distro_cache(
                 has_sum = isinstance(summary, dict)
                 if has_sum:
                     total_launch_summaries += 1
+                raw_fmt = summary.get("format") if has_sum else None
+                raw_args = summary.get("args") if has_sum else None
+                raw_nodes = summary.get("nodes") if has_sum else None
+                raw_includes = summary.get("includes") if has_sum else None
                 entries.append(
                     InterfaceRecord(
                         kind="launch",
@@ -987,10 +1016,10 @@ def ingest_distro_cache(
                         launch_summary=summary if has_sum else None,
                         has_definition=False,
                         has_summary=has_sum,
-                        launch_format=str(summary["format"]) if has_sum else None,
-                        arg_count=len(summary.get("args") or []) if has_sum else 0,
-                        node_count=len(summary.get("nodes") or []) if has_sum else 0,
-                        include_count=len(summary.get("includes") or []) if has_sum else 0,
+                        launch_format=raw_fmt if isinstance(raw_fmt, str) else None,
+                        arg_count=len(raw_args) if isinstance(raw_args, list) else 0,
+                        node_count=len(raw_nodes) if isinstance(raw_nodes, list) else 0,
+                        include_count=len(raw_includes) if isinstance(raw_includes, list) else 0,
                     )
                 )
             return entries

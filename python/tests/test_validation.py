@@ -57,7 +57,7 @@ def test_all_invalid_fixtures_fail_with_descriptive_error(fixtures_dir: Path) ->
     validator = SchemaValidator()
     invalid_dir = fixtures_dir / "invalid"
     files = sorted(p for p in invalid_dir.iterdir() if p.is_file())
-    assert len(files) >= 13
+    assert len(files) >= 14
     for inv in files:
         with pytest.raises(CacheValidationError) as exc_info:
             load_and_validate_cache_file(inv, validator)
@@ -156,6 +156,24 @@ def test_bundled_schema_uses_native_anyof_and_validates_release_failures(fixture
     assert exc_ref.value.json_path == "$.repositories.rclcpp.metadata"
     assert "'ref' is a required property" in str(exc_ref.value)
 
+    # Verify nested anyOf + allOf ($defs.vcs_repository_base) unwraps cleanly to missing 'url'
+    with pytest.raises(CacheValidationError) as exc_dist:
+        load_and_validate_cache_file(fixtures_dir / "invalid" / "invalid_distribution_repo.json", validator)
+    assert exc_dist.value.json_path == "$.repositories.rclcpp.distribution.source"
+    assert "'url' is a required property" in str(exc_dist.value)
+
+    # Verify simplified schema defs: vcs_repository_base + shared resource_option + permanent_failure_retry_delta
+    for spec_name in ("doc_repository_spec", "release_repository_spec", "source_repository_spec"):
+        assert defs[spec_name]["allOf"] == [{"$ref": "#/$defs/vcs_repository_base"}]
+    assert "metadata_option" not in defs
+    for cfg_section in ("release_package_resources", "source_package_resources", "source_repo_metadata"):
+        assert defs["cache_config"]["properties"][cfg_section]["additionalProperties"] == {
+            "$ref": "#/$defs/resource_option"
+        }
+    assert defs["cache_config"]["properties"]["permanent_failure_retry_delta"] == {
+        "$ref": "#/$defs/nullable_int"
+    }
+
     # Verify release_failures schema rules (rosdistro#223): minimal required fields pass, invalid shapes fail
     valid = load_and_validate_cache_file(fixtures_dir / "rolling-extended-cache.json", validator)
     minimal_rf = copy.deepcopy(valid)
@@ -174,3 +192,36 @@ def test_bundled_schema_uses_native_anyof_and_validates_release_failures(fixture
     with pytest.raises(CacheValidationError) as exc_extra:
         validator.validate(bad_extra, "bad_release_failure_extra")
     assert exc_extra.value.json_path is not None and "release_failures" in exc_extra.value.json_path
+
+    # Verify config.permanent_failure_retry_delta accepts int, null, or omitted, and rejects string/bool
+    for valid_val in (604800, None):
+        cfg_ok = copy.deepcopy(valid)
+        cfg_ok["config"]["permanent_failure_retry_delta"] = valid_val
+        validator.validate(cfg_ok, f"perm_retry_{valid_val}")
+    cfg_omitted = copy.deepcopy(valid)
+    cfg_omitted["config"].pop("permanent_failure_retry_delta", None)
+    validator.validate(cfg_omitted, "perm_retry_omitted")
+    for invalid_val in ("7d", True):
+        cfg_bad = copy.deepcopy(valid)
+        cfg_bad["config"]["permanent_failure_retry_delta"] = invalid_val
+        with pytest.raises(CacheValidationError) as exc_retry:
+            validator.validate(cfg_bad, f"perm_retry_bad_{invalid_val}")
+        assert exc_retry.value.json_path == "$.config.permanent_failure_retry_delta"
+
+    # Verify simplified schema accepts custom third-party scanner fields on source_package_resources
+    # (string/array/object/null) and repository_metadata (additionalProperties: true), while rejecting
+    # disallowed scalar types (e.g. bool/number) on source_package_resources.
+    custom_scan = copy.deepcopy(valid)
+    custom_scan["repositories"]["rclcpp"]["metadata"]["custom_ci_badge"] = {"status": "passing", "score": 99}
+    rclcpp_src = custom_scan["repositories"]["rclcpp"]["packages"]["rclcpp"]["source"]
+    rclcpp_src["custom_urdf_files"] = ["urdf/robot.urdf"]
+    rclcpp_src["custom_summary"] = {"version": 1, "tags": ["experimental"]}
+    rclcpp_src["custom_note"] = "scanner extension"
+    rclcpp_src["custom_empty"] = None
+    validator.validate(custom_scan, "custom_scanner_extensions")
+
+    bad_scan = copy.deepcopy(custom_scan)
+    bad_scan["repositories"]["rclcpp"]["packages"]["rclcpp"]["source"]["custom_bad_bool"] = True
+    with pytest.raises(CacheValidationError) as exc_scan:
+        validator.validate(bad_scan, "custom_scanner_bad_bool")
+    assert exc_scan.value.json_path is not None and "custom_bad_bool" in exc_scan.value.json_path

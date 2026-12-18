@@ -424,3 +424,141 @@ def test_ingestion_edge_cases_and_plugin_xml(fixtures_dir: Path) -> None:
     assert matches_rosdep_os_filter(resolved, "ubuntu", "noble") is False
     assert matches_rosdep_os_filter(resolved, "ubuntu", "jammy") is True
     assert matches_rosdep_os_filter(resolved, "fedora", "40") is True
+
+
+def test_release_only_failure_coexistence_and_defensive_scanner_fields(
+    fixtures_dir: Path, tmp_path: Path
+) -> None:
+    """Verify release-only cached package.xml + release_failures coexistence (4b0219fd) and defensive ingestion of simplified-schema scanner fields."""
+    validator = SchemaValidator()
+    data = copy.deepcopy(load_and_validate_cache_file(fixtures_dir / "rolling-extended-cache.json", validator))
+
+    # 1. Release-only package with BOTH cached release["package.xml"] AND release_failures[pkg]
+    # (e.g., optional README.md or CHANGELOG.rst fetch failed on a release-only package).
+    rel_coexist_xml = (
+        '<?xml version="1.0"?><package format="2"><name>rel_partial_pkg</name>'
+        "<version>1.2.3</version><description>Release-only package with optional doc fetch failure</description>"
+        '<maintainer email="dev@example.org">Dev</maintainer><license>Apache-2.0</license></package>'
+    )
+    data["repositories"]["rel_partial_repo"] = {
+        "distribution": {
+            "release": {
+                "packages": ["rel_partial_pkg"],
+                "tags": {"release": "release/rolling/{package}/{version}"},
+                "url": "https://github.com/org/rel_partial-release.git",
+                "version": "1.2.3-1",
+            },
+            "status": "maintained",
+        },
+        "packages": {
+            "rel_partial_pkg": {
+                "release": {
+                    "version": "1.2.3-1",
+                    "package.xml": rel_coexist_xml,
+                    "README.md": None,
+                }
+            }
+        },
+        "release_failures": {
+            "rel_partial_pkg": {
+                "url": "https://github.com/org/rel_partial-release.git",
+                "version": "1.2.3-1",
+                "tag": "release/rolling/rel_partial_pkg/1.2.3-1",
+                "failed_at": "2026-12-16T08:00:00Z",
+                "permanent": False,
+                "error": "Failed to fetch optional README.md (HTTP 503)",
+            }
+        },
+    }
+
+    # 2. Custom third-party scanner keys + unexpected/partial shapes on scanner-owned fields
+    # (valid under the simplified static schema where scanner keys use additionalProperties).
+    defensive_xml = (
+        '<?xml version="1.0"?><package format="2"><name>defensive_scan_pkg</name>'
+        "<version>0.5.0</version><description>Tests defensive scanner field parsing</description>"
+        '<maintainer email="dev@example.org">Dev</maintainer><license>MIT</license></package>'
+    )
+    data["repositories"]["defensive_scan_repo"] = {
+        "distribution": {
+            "source": {"type": "git", "url": "https://github.com/org/defensive_scan.git", "version": "main"},
+            "status": "developed",
+        },
+        "metadata": {
+            "ref": "e" * 40,
+            "readme": 42,  # wrong type allowed by repository_metadata additionalProperties: true
+            "readme_filename": ["README.md"],
+            "contributing": {"not": "a string"},
+            "contributing_filename": 99,
+            "custom_ci_badge": {"status": "passing"},
+        },
+        "packages": {
+            "defensive_scan_pkg": {
+                "source": {
+                    "package_path": "",
+                    "package.xml": defensive_xml,
+                    "README.md": ["unexpected", "list"],
+                    "CHANGELOG.rst": {"unexpected": "dict"},
+                    "msg_files": "not-a-list",
+                    "srv_files": ["srv/Good.srv", 123, None],
+                    "msg_definitions": "not-a-dict",
+                    "srv_definitions": {"srv/Good.srv": {"nested": "not-a-str"}},
+                    "plugin_definitions": ["not-a-dict"],
+                    "launch_files": ["launch/partial_launch.py"],
+                    "launch_summaries": {
+                        "launch/partial_launch.py": {
+                            "description": "Summary missing format and with non-list args",
+                            "args": "not-a-list",
+                            "nodes": 7,
+                            "includes": {"bad": True},
+                        }
+                    },
+                    "custom_urdf_files": ["urdf/bot.urdf"],
+                }
+            }
+        },
+    }
+
+    validator.validate(data, "coexistence_and_defensive_scanners")
+    ingested = ingest_distro_cache(
+        "rolling",
+        data,
+        meta=DistroMetadata(name="rolling", distribution_type="ros2", distribution_status="rolling", python_version=3),
+    )
+
+    # Compile into SQLite + FTS5 to ensure indexing/querying also handles all shapes cleanly
+    db_path = compile_sqlite_index([ingested], tmp_path / "coexist.db", built_at="2026-12-16T08:05:00Z")
+    store = SQLiteQueryStore(db_path)
+    try:
+        pkg = store.get_package("rel_partial_pkg", "rolling")
+        assert pkg["released"] is True
+        assert pkg["release_version"] == "1.2.3-1"
+        assert pkg["version"] == "1.2.3"
+        assert pkg["release_failure"] is not None
+        assert pkg["release_failure"]["tag"] == "release/rolling/rel_partial_pkg/1.2.3-1"
+        assert pkg["release_failure"]["permanent"] is False
+        assert "README.md" in (pkg["release_failure"]["error"] or "")
+
+        repo = store.get_repo("rel_partial_repo", "rolling")
+        assert [p["name"] for p in repo["packages"]] == ["rel_partial_pkg"]
+        assert "rel_partial_pkg" in repo["release_failures"]
+
+        d_pkg = store.get_package("defensive_scan_pkg", "rolling")
+        assert d_pkg["docs"]["has_readme"] is False
+        assert d_pkg["docs"]["has_changelog"] is False
+        assert d_pkg["docs"]["has_contributing"] is False
+        assert d_pkg["interfaces"]["msg_files"] == []
+        assert [s["path"] for s in d_pkg["interfaces"]["srv_files"]] == ["srv/Good.srv"]
+        assert d_pkg["interfaces"]["srv_files"][0]["has_definition"] is False
+        assert len(d_pkg["interfaces"]["launch_files"]) == 1
+        lf = d_pkg["interfaces"]["launch_files"][0]
+        assert lf["has_summary"] is True
+        assert lf["format"] is None
+        assert lf["arg_count"] == 0
+        assert lf["node_count"] == 0
+        assert lf["include_count"] == 0
+
+        d_repo = store.get_repo("defensive_scan_repo", "rolling")
+        assert d_repo["has_readme"] is False
+        assert d_repo["has_contributing"] is False
+    finally:
+        store.close()
