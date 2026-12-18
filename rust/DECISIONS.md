@@ -129,3 +129,11 @@ This log records the non-obvious engineering decisions in the Rust implementatio
 - **Alternatives Considered**: Reusing a single shared Tantivy index across entity types with a discriminator field.
 - **Rationale**: Dedicated per-entity indexes preserve clean BM25 IDF statistics per domain (so large package READMEs never distort short rosdep key or plugin class IDF scores) while zero stored fields keep prebuilt disk footprint minimal.
 - **Impact / Reversibility**: Contained in `src/prebuilt.rs` and `src/search/tantivy_backend.rs`.
+
+---
+
+### DEC-RS-017: Simplified Static Schema Adoption (`extended_cache_refactor` @ `4d5bf7c3`)
+- **Choice**: Embed the simplified 277-line static `rosdistro_cache_3.schema.json` verbatim (`DEC-M0-010`), relying on `ingest.rs` and `tantivy_backend.rs`'s existing `Value::as_str` / `Value::as_array` / `Value::as_object` runtime type checks to safely ignore unknown third-party scanner keys and unexpected JSON types on scanner-owned fields without bumping `PREBUILT_FORMAT_VERSION` (`4`).
+- **Alternatives Considered**: Generating a composed `ResourceRegistry.build_json_schema()` schema artifact at build time.
+- **Rationale**: Keeps `rust/schemas/rosdistro_cache_3.schema.json` byte-for-byte identical to upstream and `shared/`, accepts third-party scanner extensions out of the box, and relies on the updated `schema_sha256` (`2c4cf5bc...`) in `manifest.json` to invalidate stale `--data-dir` prebuilt caches automatically.
+- **Impact / Reversibility**: Contained in `schemas/rosdistro_cache_3.schema.json` and covered by `tests/schema_validation.rs` and `tests/edge_cases_and_reload.rs`.
