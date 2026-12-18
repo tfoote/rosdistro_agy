@@ -130,6 +130,17 @@ This document records the baseline architectural decisions from the initial `/gr
 - **Rationale**: Strict `additionalProperties: false` on `$defs/repository_entry` makes syncing `release_failures` mandatory for validating upstream caches, and surfacing normalized `release_failures` / `release_failure` lets agents diagnose broken release tags or invalid release `package.xml` files offline alongside `source_failure`.
 - **Impact / Reversibility**: Applied symmetrically across `shared/`, `python/`, and `rust/` with 100% golden and black-box conformance parity.
 
+### DEC-M0-010: Adopt Simplified Static Format 3 Schema (`extended_cache_refactor` @ `4d5bf7c3`)
+- **Choice**: Sync verbatim the simplified 277-line static `src/rosdistro/rosdistro_cache_3.schema.json` from `ros-infrastructure/rosdistro` `extended_cache_refactor` @ `4d5bf7c3` across `shared/`, `python/`, and `rust/`:
+  - **Refactored core `$defs` (`156f08eb`, `dabe59b1`, `92612eb6`)**: Adopt reusable primitive defs (`nullable_string`, `nullable_int`, `nullable_bool`, `nullable_string_list`, `repo_status`), `vcs_repository_base` composed via `allOf` in `doc_repository_spec` / `release_repository_spec` / `source_repository_spec`, consolidated `resource_option` (replacing `metadata_option`), and scanner-owned keys delegated to `source_package_resources.additionalProperties` (`string | array | object | null`) and `repository_metadata.additionalProperties: true`.
+  - **New `config.permanent_failure_retry_delta` (`305e7641`)**: Support the new `nullable_int` config option (default `604800` in shared fixtures) and cover it with positive and negative validation tests.
+  - **Optional release-resource failure coexistence (`4b0219fd`)**: Explicitly test and guarantee that a release-only package with both cached `packages.<pkg>.release["package.xml"]` and `repositories.<repo>.release_failures.<pkg>` is indexed normally with `release_failure` attached.
+  - **Defensive scanner-field parsing**: Harden Python ingestion and launch-summary search tokenization (`ingestion.py`, `storage.py`) to match Rust's runtime type guards (`ingest.rs`, `tantivy_backend.rs`) so custom third-party scanner keys or unexpected JSON shapes on scanner-owned keys never cause unhandled exceptions.
+  - **Zero prebuilt format bump required**: Neither Rust `CatalogSnapshot` (`PREBUILT_FORMAT_VERSION = 4`) nor Python SQLite DDL (`INDEX_SCHEMA_VERSION = "3"`, `PREBUILT_FORMAT_VERSION = 3`) changes structurally; the new `schema_sha256` (`2c4cf5bc...`) automatically invalidates stale `--data-dir` prebuilt caches.
+- **Alternatives Considered**: Generating and bundling a dynamically composed `ResourceRegistry.build_json_schema()` artifact instead of the canonical static schema file.
+- **Rationale**: Tracking `src/rosdistro/rosdistro_cache_3.schema.json` verbatim preserves a 1:1 upstream file sync, allows third-party pluggable scanners without breaking `--validate-only`, and pairs cleanly with defensive runtime type checks in both servers.
+- **Impact / Reversibility**: Applied across `shared/`, `python/`, and `rust/`; reversible if a stricter composed schema is ever desired via `--schema-path`.
+
 ---
 
 ## Python Team Decisions (Rolled Up from `python/DECISIONS.md`)

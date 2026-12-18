@@ -82,8 +82,8 @@ fn all_invalid_fixtures_are_strictly_rejected() {
         .collect();
     files.sort();
     assert!(
-        files.len() >= 13,
-        "expected >=13 invalid fixtures, found {}",
+        files.len() >= 14,
+        "expected >=14 invalid fixtures, found {}",
         files.len()
     );
 
@@ -213,6 +213,38 @@ fn embedded_schema_matches_shared_uses_native_anyof_and_validates_release_failur
         "embedded Format 3 schema should not contain oneOf"
     );
 
+    // Simplified schema defs: vcs_repository_base, shared resource_option, permanent_failure_retry_delta
+    for spec_name in [
+        "doc_repository_spec",
+        "release_repository_spec",
+        "source_repository_spec",
+    ] {
+        assert_eq!(
+            defs[spec_name]["allOf"],
+            json!([{"$ref": "#/$defs/vcs_repository_base"}]),
+            "{spec_name} should compose vcs_repository_base via allOf"
+        );
+    }
+    assert!(
+        defs.get("metadata_option").is_none(),
+        "metadata_option should be consolidated into resource_option"
+    );
+    for cfg_section in [
+        "release_package_resources",
+        "source_package_resources",
+        "source_repo_metadata",
+    ] {
+        assert_eq!(
+            defs["cache_config"]["properties"][cfg_section]["additionalProperties"],
+            json!({"$ref": "#/$defs/resource_option"}),
+            "cache_config.{cfg_section} should reference resource_option"
+        );
+    }
+    assert_eq!(
+        defs["cache_config"]["properties"]["permanent_failure_retry_delta"],
+        json!({"$ref": "#/$defs/nullable_int"})
+    );
+
     let validator = CacheSchemaValidator::load(None).expect("load embedded schema");
     let raw = std::fs::read(shared_fixtures_dir().join("rolling-extended-cache.json")).unwrap();
     let mut cache_val = parse_format3_cache_bytes(&raw, "rolling-extended-cache.json").unwrap();
@@ -235,5 +267,57 @@ fn embedded_schema_matches_shared_uses_native_anyof_and_validates_release_failur
             .validate(&cache_val, "bad_release_failure_extra")
             .is_err(),
         "unknown field inside failed_release_entry must fail validation"
+    );
+
+    // permanent_failure_retry_delta accepts integer, null, or omitted, and rejects string/bool
+    let base_val = parse_format3_cache_bytes(&raw, "rolling-extended-cache.json").unwrap();
+    for ok_val in [json!(604800), Value::Null] {
+        let mut v = base_val.clone();
+        v["config"]["permanent_failure_retry_delta"] = ok_val;
+        validator
+            .validate(&v, "perm_retry_valid")
+            .expect("valid permanent_failure_retry_delta");
+    }
+    let mut omitted = base_val.clone();
+    omitted["config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("permanent_failure_retry_delta");
+    validator
+        .validate(&omitted, "perm_retry_omitted")
+        .expect("omitted permanent_failure_retry_delta");
+    for bad_val in [json!("7d"), json!(true)] {
+        let mut v = base_val.clone();
+        v["config"]["permanent_failure_retry_delta"] = bad_val;
+        assert!(
+            validator.validate(&v, "perm_retry_invalid").is_err(),
+            "non-int permanent_failure_retry_delta must fail validation"
+        );
+    }
+
+    // Simplified schema allows custom scanner keys on source_package_resources (string/array/object/null)
+    // and repository_metadata (additionalProperties: true), while rejecting booleans/numbers on source.
+    let mut custom = base_val.clone();
+    custom["repositories"]["rclcpp"]["metadata"]["custom_ci_badge"] =
+        json!({"status": "passing", "score": 99});
+    custom["repositories"]["rclcpp"]["packages"]["rclcpp"]["source"]["custom_urdf_files"] =
+        json!(["urdf/robot.urdf"]);
+    custom["repositories"]["rclcpp"]["packages"]["rclcpp"]["source"]["custom_summary"] =
+        json!({"version": 1, "tags": ["experimental"]});
+    custom["repositories"]["rclcpp"]["packages"]["rclcpp"]["source"]["custom_note"] =
+        json!("scanner extension");
+    custom["repositories"]["rclcpp"]["packages"]["rclcpp"]["source"]["custom_empty"] = Value::Null;
+    validator
+        .validate(&custom, "custom_scanner_extensions")
+        .expect("custom scanner extensions must validate");
+
+    let mut bad_custom = custom.clone();
+    bad_custom["repositories"]["rclcpp"]["packages"]["rclcpp"]["source"]["custom_bad_bool"] =
+        json!(true);
+    assert!(
+        validator
+            .validate(&bad_custom, "custom_scanner_bad_bool")
+            .is_err(),
+        "boolean scalar on source_package_resources must fail validation"
     );
 }
