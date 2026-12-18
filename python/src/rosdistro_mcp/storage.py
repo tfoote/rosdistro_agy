@@ -74,26 +74,34 @@ def _launch_summary_to_search_text(summary: dict[str, Any] | None) -> str:
     desc = summary.get("description")
     if isinstance(desc, str) and desc:
         parts.append(desc)
-    for arg in summary.get("args") or []:
-        if not isinstance(arg, dict):
-            continue
-        for k in ("name", "default", "description"):
-            v = arg.get(k)
-            if isinstance(v, str) and v:
-                parts.append(v)
-        for ch in arg.get("choices") or []:
-            if isinstance(ch, str) and ch:
-                parts.append(ch)
-    for node in summary.get("nodes") or []:
-        if not isinstance(node, dict):
-            continue
-        for k in ("package", "executable", "plugin", "name"):
-            v = node.get(k)
-            if isinstance(v, str) and v:
-                parts.append(v)
-    for inc in summary.get("includes") or []:
-        if isinstance(inc, str) and inc:
-            parts.append(inc)
+    raw_args = summary.get("args")
+    if isinstance(raw_args, list):
+        for arg in raw_args:
+            if not isinstance(arg, dict):
+                continue
+            for k in ("name", "default", "description"):
+                v = arg.get(k)
+                if isinstance(v, str) and v:
+                    parts.append(v)
+            raw_choices = arg.get("choices")
+            if isinstance(raw_choices, list):
+                for ch in raw_choices:
+                    if isinstance(ch, str) and ch:
+                        parts.append(ch)
+    raw_nodes = summary.get("nodes")
+    if isinstance(raw_nodes, list):
+        for node in raw_nodes:
+            if not isinstance(node, dict):
+                continue
+            for k in ("package", "executable", "plugin", "name"):
+                v = node.get(k)
+                if isinstance(v, str) and v:
+                    parts.append(v)
+    raw_includes = summary.get("includes")
+    if isinstance(raw_includes, list):
+        for inc in raw_includes:
+            if isinstance(inc, str) and inc:
+                parts.append(inc)
     return " ".join(parts)
 
 

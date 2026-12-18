@@ -93,3 +93,9 @@ This document records the non-obvious engineering decisions in the Python ROS Di
 - **Alternatives Considered**: Forking `MCPServer._resource_manager` to dynamically override per-URI MIME types on a single template.
 - **Rationale**: `@mcp.resource` templates take a single static `mime_type` and require handlers to return `str | bytes`. Returning raw text for `.msg`/`.srv`/`.action` and compact JSON text for `launch` satisfies MCP clients and conformance checks cleanly without monkey-patching SDK internals.
 - **Impact / Reversibility**: Single decorator in `src/rosdistro_mcp/server.py`; easily upgraded if a future `mcp` 2.x release allows returning `ReadResourceContents` directly from template functions.
+
+### DEC-PY-016: Defensive Type Guards for Simplified Static Schema Scanner Fields (`extended_cache_refactor` @ `4d5bf7c3`)
+- **Choice**: Bundle the simplified static `rosdistro_cache_3.schema.json` verbatim (`DEC-M0-010`) and enforce runtime type guards (`_as_nonempty_str`, `_as_str_list`, `_as_str_dict`, `_as_dict`, and guarded `launch_summaries` field extraction in `ingestion.py` and `storage.py`) on all scanner-owned keys (`README.md`, `CHANGELOG.rst`, `readme`, `readme_filename`, `contributing`, `contributing_filename`, `*_files`, `*_definitions`, `plugin_definitions`, `launch_summaries`).
+- **Alternatives Considered**: Relying on `ResourceRegistry.build_json_schema()` to enforce inner scanner schemas at validation time.
+- **Rationale**: Under the simplified static schema, scanner-owned keys are validated only by `additionalProperties`, so bare `dict(...)`/`list(...)`/`summary["format"]` access could raise runtime errors on partial or non-standard scanner payloads. Defensive helpers guarantee crash-free ingestion and parity with Rust.
+- **Impact / Reversibility**: Contained in `src/rosdistro_mcp/ingestion.py` and `src/rosdistro_mcp/storage.py`.
