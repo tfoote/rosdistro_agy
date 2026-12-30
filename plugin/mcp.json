@@ -6,7 +6,10 @@
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/scripts/launch-mcp.mjs"
-      ]
+      ],
+      "env": {
+        "ROSDISTRO_MCP_DEFAULT_INDEX_URL": "https://raw.githubusercontent.com/tfoote/rosdistro/refs/heads/master/index-v4.yaml"
+      }
     }
   }
 }

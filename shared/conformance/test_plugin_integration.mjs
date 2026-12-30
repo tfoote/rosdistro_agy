@@ -154,6 +154,19 @@ async function main() {
     Object.keys(mcpNative.mcpServers),
     "mcp.json and mcp_config.json must declare identical server keys"
   );
+  const pluginDefaultIndexUrl = mcpSpec.mcpServers.ros.env?.ROSDISTRO_MCP_DEFAULT_INDEX_URL;
+  assert.equal(
+    mcpNative.mcpServers.ros.env?.ROSDISTRO_MCP_DEFAULT_INDEX_URL,
+    pluginDefaultIndexUrl,
+    "mcp.json and mcp_config.json must declare identical ROSDISTRO_MCP_DEFAULT_INDEX_URL"
+  );
+  if (pluginDefaultIndexUrl !== undefined) {
+    assert.match(
+      pluginDefaultIndexUrl,
+      /^https:\/\/.+index-v4\.yaml$/,
+      "ROSDISTRO_MCP_DEFAULT_INDEX_URL must be an https:// URL to index-v4.yaml"
+    );
+  }
   for (const serverName of Object.keys(mcpNative.mcpServers)) {
     const prefix = `mcp_${manifest.name.replace(/-/g, "_")}_${serverName.replace(/-/g, "_")}_`;
     assert.ok(
@@ -257,6 +270,11 @@ async function main() {
   assert.deepEqual(claudeMcp.mcpServers.ros.args, ["${CLAUDE_PLUGIN_ROOT}/scripts/launch-mcp.mjs"]);
   assert.equal(claudeMcp.mcpServers.ros.env?.CLAUDE_PLUGIN_ROOT, "${CLAUDE_PLUGIN_ROOT}");
   assert.equal(claudeMcp.mcpServers.ros.env?.CLAUDE_PLUGIN_DATA, "${CLAUDE_PLUGIN_DATA}");
+  assert.equal(
+    claudeMcp.mcpServers.ros.env?.ROSDISTRO_MCP_DEFAULT_INDEX_URL,
+    pluginDefaultIndexUrl,
+    "claude-plugin/.mcp.json must match plugin/mcp.json ROSDISTRO_MCP_DEFAULT_INDEX_URL"
+  );
   for (const serverName of Object.keys(claudeMcp.mcpServers)) {
     const claudePrefix = `mcp__plugin_${claudeManifest.name}_${serverName}__`;
     const longestTool = "search_system_dependencies";
@@ -395,6 +413,111 @@ async function main() {
   };
 
   try {
+    // 2a. Verify plugin-level default index URL resolution, future removal fallback, and live stdio boot
+    const defaultShow = runNode(CONFIGURE_SCRIPT, ["show", "--json"], baseEnv);
+    assert.equal(defaultShow.status, 0, `default configure show failed: ${defaultShow.stderr}`);
+    const defaultSummary = JSON.parse(defaultShow.stdout);
+    if (pluginDefaultIndexUrl) {
+      assert.equal(defaultSummary.effective_source.origin, "plugin-default");
+      assert.equal(defaultSummary.effective_source.index_url, pluginDefaultIndexUrl);
+    }
+
+    // Explicitly clearing ROSDISTRO_MCP_DEFAULT_INDEX_URL simulates removing it from mcp.json later
+    const upstreamFallbackShow = runNode(CONFIGURE_SCRIPT, ["show", "--json"], {
+      ...baseEnv,
+      ROSDISTRO_MCP_DEFAULT_INDEX_URL: "",
+    });
+    assert.equal(
+      upstreamFallbackShow.status,
+      0,
+      `upstream fallback show failed: ${upstreamFallbackShow.stderr}`
+    );
+    const upstreamFallbackSummary = JSON.parse(upstreamFallbackShow.stdout);
+    assert.equal(upstreamFallbackSummary.effective_source.origin, "default");
+    assert.equal(
+      upstreamFallbackSummary.effective_source.index_url,
+      "https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml"
+    );
+
+    // Live stdio MCP startup using ROSDISTRO_MCP_DEFAULT_INDEX_URL with zero config.json / user env
+    const defaultDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "ros-distro-default-url-e2e-"));
+    try {
+      const defaultSession = await callStdioMcp(
+        {
+          ...baseEnv,
+          PLUGIN_DATA: defaultDataDir,
+          ROSDISTRO_MCP_DEFAULT_INDEX_URL: path.join(FIXTURES_DIR, "index-v4.yaml"),
+          ROSDISTRO_MCP_DISTROS: "humble,rolling",
+          ROSDISTRO_MCP_REFRESH_INTERVAL: "0",
+        },
+        [
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              clientInfo: { name: "plugin-default-url-e2e", version: "1.0.0" },
+            },
+          },
+          { jsonrpc: "2.0", method: "notifications/initialized" },
+          { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_distros", arguments: {} } },
+        ]
+      );
+      assert.equal(
+        defaultSession.code,
+        0,
+        `plugin-default stdio session failed:\n${defaultSession.stderr}`
+      );
+      const defaultDistros = JSON.parse(defaultSession.responses.get(2).result.content[0].text);
+      assert.deepEqual(
+        defaultDistros.distros.map((d) => d.name),
+        ["humble", "rolling"]
+      );
+    } finally {
+      fs.rmSync(defaultDataDir, { recursive: true, force: true });
+    }
+
+    // 2b. Verify symlinked PLUGIN_ROOT still discovers ../rust/target/release/rosdistro-mcp via realpath
+    const symTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ros-distro-symlink-e2e-"));
+    try {
+      const fakeRepo = path.join(symTmp, "repo");
+      const fakePlugin = path.join(fakeRepo, "plugin");
+      const fakeReleaseDir = path.join(fakeRepo, "rust", "target", "release");
+      const fakeBin = path.join(
+        fakeReleaseDir,
+        process.platform === "win32" ? "rosdistro-mcp.exe" : "rosdistro-mcp"
+      );
+      fs.cpSync(PLUGIN_DIR, fakePlugin, { recursive: true });
+      fs.mkdirSync(fakeReleaseDir, { recursive: true });
+      fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+      const symlinkPlugin = path.join(symTmp, "installed-ros-distro");
+      fs.symlinkSync(fakePlugin, symlinkPlugin, "dir");
+
+      const symShow = runNode(
+        path.join(symlinkPlugin, "scripts", "configure.mjs"),
+        ["show", "--json"],
+        {
+          ...baseEnv,
+          PLUGIN_ROOT: symlinkPlugin,
+          PLUGIN_DATA: path.join(symTmp, "data"),
+          ROSDISTRO_MCP_BIN: "",
+          PATH: path.dirname(process.execPath) + ":/usr/bin:/bin",
+        }
+      );
+      assert.equal(symShow.status, 0, `symlink configure show failed: ${symShow.stderr}`);
+      const symSummary = JSON.parse(symShow.stdout);
+      assert.equal(symSummary.server_binary?.source, "workspace-rust-release");
+      assert.equal(
+        fs.realpathSync(symSummary.server_binary.command),
+        fs.realpathSync(fakeBin)
+      );
+    } finally {
+      fs.rmSync(symTmp, { recursive: true, force: true });
+    }
+
     // Save profile 1: custom fork via local index-v4.yaml (humble + rolling)
     const set1 = runNode(
       CONFIGURE_SCRIPT,
@@ -482,10 +605,16 @@ async function main() {
     assert.equal(search1.results[0].name, "slam_toolbox");
 
     // 4. Switch active profile to fork-cache (jazzy only) and verify isolated cache & distros
+    //    (also confirms config.json profile overrides ROSDISTRO_MCP_DEFAULT_INDEX_URL)
     const useRes = runNode(CONFIGURE_SCRIPT, ["use", "fork-cache"], baseEnv);
     assert.equal(useRes.status, 0, `configure use failed: ${useRes.stderr}`);
 
-    const session2 = await callStdioMcp(baseEnv, [
+    const session2 = await callStdioMcp(
+      {
+        ...baseEnv,
+        ROSDISTRO_MCP_DEFAULT_INDEX_URL: path.join(FIXTURES_DIR, "index-v4.yaml"),
+      },
+      [
       {
         jsonrpc: "2.0",
         id: 1,
@@ -614,6 +743,7 @@ async function main() {
           ...baseEnv,
           PLUGIN_ROOT: isolatedPluginDir,
           PLUGIN_DATA: isolatedDataDir,
+          ROSDISTRO_MCP_BIN: "",
           ROSDISTRO_MCP_MANIFEST_URL: `${baseUrl}/rosdistro-mcp-manifest.json`,
           PATH: path.dirname(process.execPath) + ":/usr/bin:/bin",
         };

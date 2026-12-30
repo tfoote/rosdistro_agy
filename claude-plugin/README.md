@@ -27,7 +27,7 @@ The plugin launches a local `rosdistro-mcp` server over `stdio` via Node.js (`>=
 The launcher resolves the executable in the following order:
 
 1. `ROSDISTRO_MCP_BIN` environment variable (or `server_bin` in `config.json`)
-2. Local repository build (`../rust/target/release/rosdistro-mcp`, `../rust/target/debug/rosdistro-mcp`, or `../python/.venv/bin/rosdistro-mcp`)
+2. Local repository build (`../rust/target/release/rosdistro-mcp`, `../rust/target/debug/rosdistro-mcp`, or `../python/.venv/bin/rosdistro-mcp`, checked relative to both `${CLAUDE_PLUGIN_ROOT}` and its `realpath`)
 3. Bundled binary in `${CLAUDE_PLUGIN_ROOT}/bin/`
 4. Cached release binary in `${CLAUDE_PLUGIN_DATA}/bin/rosdistro-mcp-<version>`
 5. `rosdistro-mcp` on `PATH`
@@ -95,7 +95,15 @@ claude --plugin-dir /path/to/extracted-ros-distro-claude-plugin
 
 ## Parameterizing Custom `rosdistro` Forks & Offline Caches
 
-Out of the box, the plugin works immediately against upstream ROS (`https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml`, active ROS 2 distros). You can point it at any custom `rosdistro` fork, local checkout, or offline Format 3 cache directory in three ways (highest to lowest precedence):
+While Format 3 extended caches are rolling out to upstream `ros/rosdistro`, `.mcp.json` sets a temporary plugin-level default via `ROSDISTRO_MCP_DEFAULT_INDEX_URL`:
+
+```text
+https://raw.githubusercontent.com/tfoote/rosdistro/refs/heads/master/index-v4.yaml
+```
+
+The underlying `rosdistro-mcp` server still defaults to upstream `https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml`, so removing `ROSDISTRO_MCP_DEFAULT_INDEX_URL` from `.mcp.json` once upstream deploys Format 3 caches reverts cleanly to upstream. Higher-precedence overrides (`ROSDISTRO_INDEX_URL`, `ROSDISTRO_MCP_CACHE_DIR`, or `configure.mjs` profiles) always win over the plugin default.
+
+You can point the plugin at any custom `rosdistro` fork, local checkout, or offline Format 3 cache directory in three ways (highest to lowest precedence):
 
 ### 1. Standard ROS Environment Variables (Shell / Devcontainer)
 

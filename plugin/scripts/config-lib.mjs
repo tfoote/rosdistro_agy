@@ -99,6 +99,43 @@ const IS_CLAUDE_PLUGIN =
   fs.existsSync(path.join(PLUGIN_ROOT, ".claude-plugin", "plugin.json")) &&
   !fs.existsSync(path.join(PLUGIN_ROOT, "plugin.json"));
 
+function readManifestDefaultIndexUrl() {
+  const candidates = IS_CLAUDE_PLUGIN
+    ? [path.join(PLUGIN_ROOT, ".mcp.json")]
+    : [
+        path.join(PLUGIN_ROOT, "mcp.json"),
+        path.join(PLUGIN_ROOT, "mcp_config.json"),
+      ];
+  for (const mcpPath of candidates) {
+    try {
+      if (!fs.existsSync(mcpPath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
+      const val = sanitizeOptional(
+        parsed?.mcpServers?.ros?.env?.ROSDISTRO_MCP_DEFAULT_INDEX_URL
+      );
+      if (val) return val;
+    } catch {
+      // Try next manifest path
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve the optional plugin-level default `index-v4.yaml` URL.
+ *
+ * Uses `ROSDISTRO_MCP_DEFAULT_INDEX_URL` from the host environment when present
+ * (treating an explicitly empty value as disabled), falling back to the value
+ * declared in the plugin's MCP manifest (`mcp.json` / `mcp_config.json` / `.mcp.json`)
+ * so standalone `configure.mjs` invocations see the same default as host launches.
+ */
+export function resolvePluginDefaultIndexUrl(env = process.env) {
+  if (Object.prototype.hasOwnProperty.call(env, "ROSDISTRO_MCP_DEFAULT_INDEX_URL")) {
+    return sanitizeOptional(env.ROSDISTRO_MCP_DEFAULT_INDEX_URL);
+  }
+  return readManifestDefaultIndexUrl();
+}
+
 /**
  * Determine the persistent data directory (prefers the active host's plugin data dir
  * — `PLUGIN_DATA` for Antigravity or `CLAUDE_PLUGIN_DATA` for Claude Code — then
@@ -232,21 +269,31 @@ export function resolveServerCommand({
     return { command: resolved, prefixArgs: [], source: "explicit" };
   }
 
+  const pluginRoots = [PLUGIN_ROOT];
+  try {
+    const realPluginRoot = fs.realpathSync(PLUGIN_ROOT);
+    if (realPluginRoot && realPluginRoot !== PLUGIN_ROOT) {
+      pluginRoots.push(realPluginRoot);
+    }
+  } catch {
+    // Ignore if PLUGIN_ROOT cannot be realpath-resolved
+  }
+
   const localCandidates = [
-    [
-      path.resolve(PLUGIN_ROOT, "..", "rust", "target", "release", `rosdistro-mcp${exe}`),
+    ...pluginRoots.map((root) => [
+      path.resolve(root, "..", "rust", "target", "release", `rosdistro-mcp${exe}`),
       "workspace-rust-release",
-    ],
-    [
-      path.resolve(PLUGIN_ROOT, "..", "rust", "target", "debug", `rosdistro-mcp${exe}`),
+    ]),
+    ...pluginRoots.map((root) => [
+      path.resolve(root, "..", "rust", "target", "debug", `rosdistro-mcp${exe}`),
       "workspace-rust-debug",
-    ],
-    [
+    ]),
+    ...pluginRoots.map((root) => [
       process.platform === "win32"
-        ? path.resolve(PLUGIN_ROOT, "..", "python", ".venv", "Scripts", "rosdistro-mcp.exe")
-        : path.resolve(PLUGIN_ROOT, "..", "python", ".venv", "bin", "rosdistro-mcp"),
+        ? path.resolve(root, "..", "python", ".venv", "Scripts", "rosdistro-mcp.exe")
+        : path.resolve(root, "..", "python", ".venv", "bin", "rosdistro-mcp"),
       "workspace-python-venv",
-    ],
+    ]),
     [
       path.resolve(PLUGIN_ROOT, "bin", `rosdistro-mcp${exe}`),
       "plugin-bundled",
@@ -289,13 +336,79 @@ export function resolveUvxFallback({ configData, env = process.env }) {
   return { command: uvx, prefixArgs: [pkgSpec], source: "uvx" };
 }
 
+function hasExplicitSourceInExtraArgs(extraArgs = []) {
+  for (const arg of extraArgs) {
+    if (
+      arg === "--index-url" ||
+      arg.startsWith("--index-url=") ||
+      arg === "--cache-dir" ||
+      arg.startsWith("--cache-dir=") ||
+      arg === "--prebuilt-path" ||
+      arg.startsWith("--prebuilt-path=")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractProfileFromExtraArgs(extraArgs = []) {
+  for (let i = 0; i < extraArgs.length; i++) {
+    const arg = extraArgs[i];
+    if (arg === "--profile" && i + 1 < extraArgs.length) {
+      return sanitizeOptional(extraArgs[i + 1]);
+    }
+    if (arg.startsWith("--profile=")) {
+      return sanitizeOptional(arg.slice("--profile=".length));
+    }
+  }
+  return null;
+}
+
+function hasExplicitSourceConfigured({ configData, env = process.env, extraArgs = [] }) {
+  if (hasExplicitSourceInExtraArgs(extraArgs)) return true;
+
+  if (
+    sanitizeOptional(env.ROSDISTRO_INDEX_URL) ||
+    sanitizeOptional(env.ROSDISTRO_MCP_CACHE_DIR) ||
+    sanitizeOptional(env.ROSDISTRO_MCP_PREBUILT_PATH)
+  ) {
+    return true;
+  }
+
+  if (configData && typeof configData === "object") {
+    const requestedProfile =
+      extractProfileFromExtraArgs(extraArgs) ||
+      sanitizeOptional(env.ROSDISTRO_MCP_PROFILE) ||
+      sanitizeOptional(configData.active_profile);
+    const prof =
+      requestedProfile && configData.profiles && typeof configData.profiles === "object"
+        ? configData.profiles[requestedProfile] || null
+        : null;
+    if (
+      sanitizeOptional(prof?.index_url ?? configData.index_url) ||
+      sanitizeOptional(prof?.cache_dir ?? configData.cache_dir) ||
+      sanitizeOptional(prof?.prebuilt_path ?? configData.prebuilt_path)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Build CLI arguments passed to `rosdistro-mcp` for a given mode (`stdio`, `validate`, `prebuild`).
+ *
+ * Applies the plugin-level default `ROSDISTRO_MCP_DEFAULT_INDEX_URL` only when no higher-precedence
+ * source (CLI flags, user env vars, or `config.json` / active profile) is configured.
  */
 export function buildServerArgs({
   mode,
   dataDir,
   configPath,
+  configData = null,
+  env = process.env,
   extraArgs = [],
 }) {
   const args = [];
@@ -312,6 +425,12 @@ export function buildServerArgs({
   // Only pass --config-file explicitly if it lives outside <dataDir>/config.json
   if (configPath && path.resolve(configPath) !== path.resolve(dataDir, "config.json")) {
     args.push("--config-file", configPath);
+  }
+  if (!hasExplicitSourceConfigured({ configData, env, extraArgs })) {
+    const pluginDefaultIndex = resolvePluginDefaultIndexUrl(env);
+    if (pluginDefaultIndex) {
+      args.push("--index-url", pluginDefaultIndex);
+    }
   }
   args.push(...extraArgs);
   return args;
@@ -345,6 +464,7 @@ export function summarizeEffectiveConfig(env = process.env, { dataDirOverride } 
   const cfgCache = sanitizeOptional(prof?.cache_dir ?? configData?.cache_dir);
   const cfgPrebuilt = sanitizeOptional(prof?.prebuilt_path ?? configData?.prebuilt_path);
 
+  const pluginDefaultIndex = resolvePluginDefaultIndexUrl(env);
   const effectiveSource = envHasSource
     ? {
         origin: "env",
@@ -359,12 +479,19 @@ export function summarizeEffectiveConfig(env = process.env, { dataDirOverride } 
           cache_dir: cfgCache,
           prebuilt_path: cfgPrebuilt,
         }
-      : {
-          origin: "default",
-          index_url: DEFAULT_INDEX_URL,
-          cache_dir: null,
-          prebuilt_path: null,
-        };
+      : pluginDefaultIndex
+        ? {
+            origin: "plugin-default",
+            index_url: pluginDefaultIndex,
+            cache_dir: null,
+            prebuilt_path: null,
+          }
+        : {
+            origin: "default",
+            index_url: DEFAULT_INDEX_URL,
+            cache_dir: null,
+            prebuilt_path: null,
+          };
 
   const distros =
     sanitizeOptional(env.ROSDISTRO_MCP_DISTROS) ||

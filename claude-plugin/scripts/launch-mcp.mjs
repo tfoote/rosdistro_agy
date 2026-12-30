@@ -102,6 +102,8 @@ async function main() {
       mode: "stdio",
       dataDir,
       configPath,
+      configData,
+      env: process.env,
       extraArgs: process.argv.slice(2),
     }),
   ];

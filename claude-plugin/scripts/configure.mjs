@@ -340,7 +340,14 @@ async function cmdRunServer(mode, flags) {
   if (flags.profile) extraArgs.push("--profile", flags.profile);
   const args = [
     ...server.prefixArgs,
-    ...buildServerArgs({ mode, dataDir, configPath, extraArgs }),
+    ...buildServerArgs({
+      mode,
+      dataDir,
+      configPath,
+      configData,
+      env: process.env,
+      extraArgs,
+    }),
   ];
   const res = spawnSync(server.command, args, {
     stdio: "inherit",
@@ -355,9 +362,9 @@ function cmdReset(flags) {
   const cfgPath = getWritableConfigPath(dataDir, flags);
   if (fs.existsSync(cfgPath)) {
     fs.unlinkSync(cfgPath);
-    console.log(`Removed ${cfgPath}. Reverted to default upstream ROS configuration.`);
+    console.log(`Removed ${cfgPath}. Reverted to default ROS configuration.`);
   } else {
-    console.log(`No config file at ${cfgPath}; already using upstream ROS defaults.`);
+    console.log(`No config file at ${cfgPath}; already using default ROS configuration.`);
   }
 }
 

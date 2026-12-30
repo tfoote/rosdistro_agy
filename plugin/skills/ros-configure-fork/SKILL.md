@@ -23,7 +23,8 @@ The ROS Distro plugin runs a local `rosdistro-mcp` server whose data source can 
 2. **Persistent plugin configuration (`config.json`)**:
    - Stored in `${PLUGIN_DATA}/config.json` (or `~/.config/rosdistro-mcp/config.json` outside Antigravity).
    - Supports both flat settings and named `profiles` with `active_profile`.
-3. **Default**: Upstream `https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml` (active ROS 2 distros, 900 s ETag polling).
+3. **Plugin default**: `ROSDISTRO_MCP_DEFAULT_INDEX_URL` from `mcp.json` / `mcp_config.json` (currently `https://raw.githubusercontent.com/tfoote/rosdistro/refs/heads/master/index-v4.yaml` while upstream Format 3 extended caches roll out).
+4. **Server upstream default**: `https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml` (active ROS 2 distros, 900 s ETag polling) when no plugin default is configured.
 
 Persistent prebuilt indexes are automatically stored per-source fingerprint inside `${PLUGIN_DATA}/prebuilt/<hash>/`, so switching between forks never mixes caches and subsequent sessions start offline in under a second.
 

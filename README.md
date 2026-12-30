@@ -63,16 +63,25 @@ distro_mcp/
 
 ## Antigravity Plugin Quickstart (`plugin/`)
 
-The [`plugin/`](plugin/README.md) directory packages `rosdistro-mcp` as an external, open-source **Google Antigravity** (and `agent-plugins.org` 1.0.0) plugin with local `stdio` execution, SHA-256-verified auto-download of prebuilt binaries from [GitHub Releases](https://github.com/tfoote/rosdistro_agy/releases), persistent per-fork index caching in `${PLUGIN_DATA}`, routing rules, four robotics workflow skills, and custom `rosdistro` fork parameterization:
+The [`plugin/`](plugin/README.md) directory packages `rosdistro-mcp` as an external, open-source **Google Antigravity** (and `agent-plugins.org` 1.0.0) plugin with local `stdio` execution, SHA-256-verified auto-download of prebuilt binaries from [GitHub Releases](https://github.com/tfoote/rosdistro_agy/releases), persistent per-fork index caching in `${PLUGIN_DATA}`, routing rules, four robotics workflow skills, and custom `rosdistro` fork parameterization.
+
+While Format 3 extended caches are rolling out to upstream `ros/rosdistro`, the plugin manifests (`plugin/mcp.json`, `plugin/mcp_config.json`, and `claude-plugin/.mcp.json`) set `ROSDISTRO_MCP_DEFAULT_INDEX_URL=https://raw.githubusercontent.com/tfoote/rosdistro/refs/heads/master/index-v4.yaml` as a lower-precedence plugin default (still overridden by `ROSDISTRO_INDEX_URL`, `ROSDISTRO_MCP_CACHE_DIR`, or `configure.mjs` profiles, and removable in one line once upstream `ros/rosdistro` publishes Format 3 caches by default).
 
 ```bash
 # Install directly from GitHub (auto-downloads the prebuilt Rust binary on first launch)
 agy plugin install https://github.com/tfoote/rosdistro_agy/tree/main/plugin
 
-# Or validate and install from a local checkout
+# Or build and test live from a local checkout (symlink recommended for dev + real PLUGIN_DATA)
 cargo build --release --manifest-path rust/Cargo.toml
+ln -s "$(pwd)/plugin" ~/.gemini/config/plugins/ros-distro
+
+# Or validate and copy-install via CLI (put rosdistro-mcp on PATH or set --server-bin to use local build)
 agy plugin validate --strict ./plugin
 agy plugin install ./plugin
+
+# Verify resolved binary/index URL and validate Format 3 caches
+node plugin/scripts/configure.mjs show
+node plugin/scripts/configure.mjs validate
 
 # Optional: point at a custom rosdistro fork or offline cache dir
 node plugin/scripts/configure.mjs set \
@@ -84,6 +93,8 @@ node plugin/scripts/configure.mjs validate
 # Run both Antigravity and Claude Code plugin end-to-end integration tests
 node shared/conformance/test_plugin_integration.mjs
 ```
+
+See [`plugin/README.md`](plugin/README.md#testing--installing-from-source) for full source-testing instructions (including `plugins.json`, reload behavior, and troubleshooting).
 
 ## Claude Code Plugin Quickstart (`claude-plugin/`)
 

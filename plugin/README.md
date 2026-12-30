@@ -27,7 +27,7 @@ The plugin launches a local `rosdistro-mcp` server over `stdio` via Node.js (Ant
 The launcher resolves the executable in the following order:
 
 1. `ROSDISTRO_MCP_BIN` environment variable (or `server_bin` in `config.json`)
-2. Local repository build (`../rust/target/release/rosdistro-mcp`, `../rust/target/debug/rosdistro-mcp`, or `../python/.venv/bin/rosdistro-mcp`)
+2. Local repository build (`../rust/target/release/rosdistro-mcp`, `../rust/target/debug/rosdistro-mcp`, or `../python/.venv/bin/rosdistro-mcp`, checked relative to both `${PLUGIN_ROOT}` and its `realpath` so symlinked checkouts work automatically)
 3. Bundled binary in `${PLUGIN_ROOT}/bin/`
 4. Cached release binary in `${PLUGIN_DATA}/bin/rosdistro-mcp-<version>`
 5. `rosdistro-mcp` on `PATH`
@@ -63,17 +63,113 @@ agy plugin validate --strict ./plugin
 agy plugin install ./plugin
 ```
 
-### Antigravity App / IDE
+### Antigravity App / IDE (Prebuilt Release)
 
-Download `ros-distro-antigravity-plugin-v<version>.zip` from [GitHub Releases](https://github.com/tfoote/rosdistro_agy/releases) and extract it (or copy/symlink `plugin/`) into either:
+Download `ros-distro-antigravity-plugin-v<version>.zip` from [GitHub Releases](https://github.com/tfoote/rosdistro_agy/releases) and extract it into either:
 - **Global (all projects)**: `~/.gemini/config/plugins/ros-distro`
 - **Single ROS workspace**: `<your-robot-repo>/.agents/plugins/ros-distro`
 
 ---
 
+## Testing / Installing from Source
+
+### 1. Build the local `rosdistro-mcp` binary first
+
+```bash
+cargo build --release --manifest-path rust/Cargo.toml
+```
+
+*(Alternatively, install the Python server in `python/.venv`: `python3 -m venv python/.venv && python/.venv/bin/pip install -e python`.)*
+
+Verify that Node.js is available (`node --version`)—Antigravity Desktop/Hub also bundles `agy-node` as a fallback when `"command": "node"` is launched by the host, though running `scripts/configure.mjs` directly in a terminal requires `node` (or `agy-node`).
+
+### 2. Install or link the local `plugin/` directory
+
+Choose the workflow that matches how you want to test:
+
+#### Option A: Symlink into `~/.gemini/config/plugins/ros-distro` *(Recommended for live development)*
+
+```bash
+ln -s /abs/path/to/distro_mcp/plugin ~/.gemini/config/plugins/ros-distro
+```
+
+- Edits to `skills/`, `rules/`, `agents/`, and `scripts/` take effect live with no re-install.
+- Gets full workspace trust and a real client-managed `${PLUGIN_DATA}` directory.
+- `launch-mcp.mjs` resolves `fs.realpathSync(PLUGIN_ROOT)` so it automatically finds `../rust/target/release/rosdistro-mcp` in your checkout.
+
+#### Option B: CLI install (`agy plugin install ./plugin`) *(Tests the exact end-user install path)*
+
+```bash
+agy plugin validate --strict ./plugin
+agy plugin install ./plugin
+```
+
+*(Internal Google gLinux users without `agy` on `PATH` can run `/google/bin/releases/jetski-devs/tools/cli plugin validate --strict ./plugin` and `... plugin install ./plugin`.)*
+
+- `plugin install` **copies** `./plugin` into `~/.gemini/config/plugins/ros-distro` (and refuses to overwrite an existing symlink; re-run `install` after editing files in `plugin/`).
+- Because the installed copy lives outside the repo, point it at your local build so it doesn't try to download a GitHub Release binary:
+  ```bash
+  # Either place the binary on PATH:
+  ln -sf /abs/path/to/distro_mcp/rust/target/release/rosdistro-mcp ~/.local/bin/rosdistro-mcp
+  # Or record server_bin in config.json:
+  node plugin/scripts/configure.mjs set --server-bin /abs/path/to/distro_mcp/rust/target/release/rosdistro-mcp
+  ```
+
+#### Option C: Register via `plugins.json` *(Zero-copy checkout registration)*
+
+Create `~/.gemini/config/plugins.json` (global) or `<workspace>/.agents/plugins.json` (workspace-scoped):
+
+```json
+{
+  "entries": [
+    {
+      "path": "/abs/path/to/distro_mcp",
+      "include_only": ["plugin"]
+    }
+  ]
+}
+```
+
+- `PLUGIN_ROOT` points directly at `<repo>/plugin`, so `../rust/target/release/rosdistro-mcp` is found automatically.
+- **Note:** Plugins registered via `plugins.json` receive an empty `${PLUGIN_DATA}` (so `launch-mcp.mjs` falls back to `~/.config/rosdistro-mcp`) and use `plugin` as their directory prefix (`plugin_ros` instead of `ros_distro_ros`).
+
+### 3. Verify and iterate
+
+```bash
+# Inspect effective binary, data dir, and index URL
+node plugin/scripts/configure.mjs show
+
+# Strictly validate the active Format 3 index/caches before launching in Antigravity
+node plugin/scripts/configure.mjs validate
+
+# Run the offline end-to-end plugin conformance suite
+node shared/conformance/test_plugin_integration.mjs
+```
+
+- **Activation:** Because `ros-distro` declares no required MCP `variables` or sidecars, a newly installed plugin starts enabled and is discovered on the next agent turn with no app restart needed.
+- **Checking the MCP server:** Plugin-bundled MCP servers do not appear in the **Manage MCP Servers** UI panel—verify by asking the agent to call `list_distros`.
+- **Reloading after rebuilding Rust or changing config:** Skills, rules, and agents reload on the next turn, but an already-running stdio MCP server does not respawn automatically. Toggle **ROS Distro** off and back on under **Customizations → Plugins** (or run `/plugin disable ros-distro` then `/plugin enable ros-distro`) to restart `launch-mcp.mjs`.
+
+---
+
 ## Parameterizing Custom `rosdistro` Forks & Offline Caches
 
-Out of the box, the plugin works immediately against upstream ROS (`https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml`, active ROS 2 distros). You can point it at any custom `rosdistro` fork, local checkout, or offline Format 3 cache directory in three ways (highest to lowest precedence):
+While Format 3 extended caches are rolling out to upstream `ros/rosdistro`, the plugin manifests (`mcp.json` and `mcp_config.json`) configure a temporary plugin-level default via `ROSDISTRO_MCP_DEFAULT_INDEX_URL`:
+
+```text
+https://raw.githubusercontent.com/tfoote/rosdistro/refs/heads/master/index-v4.yaml
+```
+
+The underlying `rosdistro-mcp` server binary still keeps upstream `https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml` as its built-in default. Once Format 3 extended caches are deployed on upstream `ros/rosdistro`, removing the `ROSDISTRO_MCP_DEFAULT_INDEX_URL` entry from `plugin/mcp.json` and `plugin/mcp_config.json` (and `claude-plugin/.mcp.json`) seamlessly reverts the plugin to upstream `ros/rosdistro`.
+
+Effective source precedence (highest to lowest):
+1. Explicit CLI flags (`--index-url`, `--cache-dir`, `--prebuilt-path`)
+2. Standard ROS / plugin environment variables (`ROSDISTRO_INDEX_URL`, `ROSDISTRO_MCP_CACHE_DIR`, `ROSDISTRO_MCP_PREBUILT_PATH`)
+3. Persistent `config.json` profile or flat source (`scripts/configure.mjs`)
+4. Plugin default (`ROSDISTRO_MCP_DEFAULT_INDEX_URL` from `mcp.json` / `mcp_config.json`)
+5. Server upstream default (`https://raw.githubusercontent.com/ros/rosdistro/master/index-v4.yaml`)
+
+You can point the plugin at any custom `rosdistro` fork, local checkout, or offline Format 3 cache directory in three ways:
 
 ### 1. Standard ROS Environment Variables (Shell / Devcontainer)
 
@@ -138,9 +234,10 @@ To standardize a custom fork for every developer on a robotics repository, eithe
 
 ## Troubleshooting
 
-- **Server fails to start / binary not found**: Run `node scripts/configure.mjs show` to see which binary path was checked, then build the Rust release binary or set `ROSDISTRO_MCP_BIN`.
+- **Server fails to start / binary not found**: Run `node scripts/configure.mjs show` to see which binary path and index URL were resolved, then build the Rust release binary or set `ROSDISTRO_MCP_BIN`.
+- **Inspecting plugin MCP status**: Plugin-bundled MCP servers are not listed in the **Manage MCP Servers** UI panel. Verify by asking the agent to call `list_distros`, or inspect `GetMcpServerStates` / run `node scripts/configure.mjs validate` directly to see stderr diagnostics.
 - **Custom fork validation errors**: Run `node scripts/configure.mjs validate` for exact JSONPath schema diagnostics. Format 3 extended caches must be `.json` or `.json.gz` (legacy `.yaml.gz` and `.json.zst` extended caches are explicitly rejected).
-- **Changes to `config.json` didn't take effect yet**: Toggle the **ROS Distro** plugin off and back on in Antigravity (**Customizations → Installed**) so the local `stdio` server restarts with the updated config.
+- **Changes to `config.json` or local Rust builds didn't take effect yet**: Toggle the **ROS Distro** plugin off and back on in Antigravity (**Customizations → Installed**) so the local `stdio` server restarts with the updated config or binary.
 
 ---
 
